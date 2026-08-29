@@ -5,7 +5,7 @@ import 'package:cashi_flow/presentation/transactions/transactions_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:animations/animations.dart';
+import 'package:cashi_flow/presentation/accounts/account_ledger_screen.dart';
 import 'package:cashi_flow/presentation/onboarding/onboarding_screen.dart';
 import 'package:cashi_flow/presentation/inbox/inbox_screen.dart';
 import 'package:cashi_flow/presentation/manual_entry/add_transaction_screen.dart';
@@ -73,6 +73,12 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/settings',
         parentNavigatorKey: rootNavigatorKey,
         builder: (context, state) => const SettingsScreen(),
+      ),
+      GoRoute(
+        path: '/account/:id',
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) =>
+            AccountLedgerScreen(accountId: state.pathParameters['id']!),
       ),
     ],
   );

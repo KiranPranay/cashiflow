@@ -129,6 +129,20 @@ void main() {
       expect(r.verdict, isNot(ScreenVerdict.transaction));
     });
 
+    test('reads the balance a bank states in its own message', () {
+      expect(
+          statedBalanceIn('Rs.948.00 spent via Kotak Debit Card XX0000 at SWIGGY '
+              'INSTA MART GR on 28/08/2026. Avl bal Rs.52.00'),
+          52.0);
+      expect(
+          statedBalanceIn('Rs 200.00 added to Amazon Pay Wallet. '
+              'Updated Balance: 663.84'),
+          663.84);
+      expect(statedBalanceIn('Available balance is Rs. 12,345.67'), 12345.67);
+      expect(statedBalanceIn(null), isNull);
+      expect(statedBalanceIn('Sent Rs.70.00 from Kotak Bank A/c X0000'), isNull);
+    });
+
     test('fingerprints identical re-posts identically', () {
       const a = 'Noice : FLAT Rs.50 OFF\nWhat a NOICE treat!';
       const b = 'Noice : FLAT Rs.50 OFF   What a NOICE treat!';

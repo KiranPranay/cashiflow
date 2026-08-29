@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:cashi_flow/core/money.dart';
+import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
@@ -106,20 +108,24 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   ) {
     return accountsAsync.when(
       data: (accounts) {
-        final netWorth = accounts.fold<double>(0, (sum, acc) => sum + acc.balance);
-        
+        // Balances are derived from the ledger so this figure and the rows
+        // behind it can never disagree.
+        final txs = transactionsAsync.value ?? const <TransactionModel>[];
+        final netWorth = totalBalance(accounts, txs);
+
         double currentMonthExpenses = 0;
         double currentMonthIncome = 0;
-
-        transactionsAsync.whenData((txs) {
-          final now = DateTime.now();
-          for (var t in txs) {
-            if (t.status == 'success' && t.timestamp.month == now.month && t.timestamp.year == now.year) {
-              if (t.type == 'Expense') currentMonthExpenses += t.amount;
-              if (t.type == 'Income') currentMonthIncome += t.amount;
-            }
-          }
-        });
+        final now = DateTime.now();
+        for (final t in txs) {
+          if (!isSettled(t)) continue;
+          if (t.timestamp.month != now.month || t.timestamp.year != now.year) continue;
+          // Self transfers move money between the user's own accounts and
+          // reconciliation entries are not spending; neither is income or
+          // expense, though both still move balances.
+          if (t.isSelfTransfer || t.type == kAdjustmentType || t.type == 'Transfer') continue;
+          if (t.type == 'Expense') currentMonthExpenses += t.amount;
+          if (t.type == 'Income') currentMonthIncome += t.amount;
+        }
 
         final isDark = Theme.of(context).brightness == Brightness.dark;
 
@@ -272,7 +278,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 itemCount: accounts.length + 1,
                 itemBuilder: (context, index) {
                   if (index == accounts.length) return _buildAddAccountCard();
-                  return _buildAccountCard(accounts[index]);
+                  final acc = accounts[index];
+                  return _buildAccountCard(
+                    acc,
+                    currentBalanceOf(acc, ref.watch(transactionsStreamProvider).value ??
+                        const <TransactionModel>[]),
+                  );
                 },
               ),
             ),
@@ -284,8 +295,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     );
   }
 
-  Widget _buildAccountCard(AccountModel acc) {
-    return Container(
+  Widget _buildAccountCard(AccountModel acc, double balance) {
+    return InkWell(
+      onTap: () => context.push('/account/${acc.id}'),
+      borderRadius: BorderRadius.circular(24),
+      child: Container(
       width: 140,
       margin: const EdgeInsets.symmetric(horizontal: 8),
       padding: const EdgeInsets.all(20),
@@ -305,16 +319,24 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               Text(acc.name, style: const TextStyle(fontWeight: FontWeight.w600), maxLines: 1, overflow: TextOverflow.ellipsis),
               const SizedBox(height: 4),
               Text(
-                '${acc.balance < 0 ? '-' : ''}₹${acc.balance.abs().toStringAsFixed(0)}', 
+                formatMoney(balance, withPaise: false),
                 style: TextStyle(
                   fontWeight: FontWeight.w800, 
                   fontSize: 18,
-                  color: acc.balance < 0 ? Theme.of(context).colorScheme.error : null,
+                  color: balance < 0 ? Theme.of(context).colorScheme.error : null,
                 )
               ),
+              const SizedBox(height: 2),
+              Text('View statement',
+                style: TextStyle(
+                  fontSize: 10,
+                  color: Theme.of(context).colorScheme.primary,
+                  fontWeight: FontWeight.w600,
+                )),
             ],
           )
         ],
+      ),
       ),
     );
   }
@@ -422,31 +444,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ),
                 onDismissed: (_) async {
                   final repo = ref.read(transactionRepositoryProvider);
-                  final accRepo = ref.read(accountRepositoryProvider);
-                  
-                  // Delete transaction
+
+                  // Balances are derived from the ledger, so removing the row
+                  // is the whole operation — no reversal bookkeeping to get
+                  // wrong.
                   await repo.deleteTransaction(tx.id);
-                  
-                  // Reverse impact on account
-                  if (tx.accountId.isNotEmpty) {
-                    final account = await accRepo.getAccountById(tx.accountId);
-                    if (account != null) {
-                      final newBal = tx.type == 'Expense'
-                        ? account.balance + tx.amount
-                        : (tx.type == 'Income' 
-                           ? account.balance - tx.amount
-                           : account.balance + tx.amount); // If Transfer, source was deducted
-                      await accRepo.updateAccount(account.copyWith(balance: newBal));
-                    }
-                  }
-                  
-                  if (tx.type == 'Transfer' && tx.destinationAccountId != null) {
-                      final destAccount = await accRepo.getAccountById(tx.destinationAccountId!);
-                      if (destAccount != null) {
-                        await accRepo.updateAccount(destAccount.copyWith(balance: destAccount.balance - tx.amount));
-                      }
-                  }
-                  
+
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).clearSnackBars();
                     ScaffoldMessenger.of(context).showSnackBar(
@@ -456,27 +459,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         action: SnackBarAction(
                           label: 'Undo',
                           onPressed: () async {
-                            // Re-add transaction
+                            // Putting the row back restores every balance it
+                            // affected, by construction.
                             await repo.addTransaction(tx);
-                            
-                            // Re-apply impact on account
-                            if (tx.accountId.isNotEmpty) {
-                              final currentAcc = await accRepo.getAccountById(tx.accountId);
-                              if (currentAcc != null) {
-                                final originalBal = tx.type == 'Expense'
-                                  ? currentAcc.balance - tx.amount
-                                  : (tx.type == 'Income' 
-                                     ? currentAcc.balance + tx.amount
-                                     : currentAcc.balance - tx.amount);
-                                await accRepo.updateAccount(currentAcc.copyWith(balance: originalBal));
-                              }
-                            }
-                            if (tx.type == 'Transfer' && tx.destinationAccountId != null) {
-                                final destAccount = await accRepo.getAccountById(tx.destinationAccountId!);
-                                if (destAccount != null) {
-                                  await accRepo.updateAccount(destAccount.copyWith(balance: destAccount.balance + tx.amount));
-                                }
-                            }
                           },
                         ),
                       ),

@@ -7,7 +7,10 @@ import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
 import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
+import 'package:cashi_flow/core/money.dart';
+import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
+import 'package:cashi_flow/domain/providers/transaction_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/core/secrets.dart';
 import 'package:cashi_flow/data/services/notification_service.dart';
@@ -134,7 +137,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              Text('₹${acc.balance.abs().toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold)),
+                              Text(
+                                formatMoney(
+                                  currentBalanceOf(
+                                    acc,
+                                    ref.watch(transactionsStreamProvider).value ??
+                                        const <TransactionModel>[],
+                                  ),
+                                  withPaise: false,
+                                ),
+                                style: const TextStyle(fontWeight: FontWeight.bold),
+                              ),
                               IconButton(icon: const Icon(Icons.delete_outline, color: Colors.red), onPressed: () => _deleteAccount(acc.id)),
                             ],
                           ),

@@ -232,6 +232,27 @@ LocalScreenResult screenNotification(String rawTitle, String rawText) {
   );
 }
 
+/// Banks routinely state the resulting balance in the same message
+/// ("Avl bal Rs.52.00", "Updated Balance: 663.84"). That is the account's own
+/// word for what the balance was at that moment, so it is the best possible
+/// check on a derived running balance — and the best default to offer when the
+/// user reconciles a closing balance.
+final RegExp kStatedBalanceRe = RegExp(
+  r'\b(?:avl|available|updated|closing|remaining)\s*(?:a/?c\s*)?bal(?:ance)?'
+  r'\s*(?:is)?\s*[:\-]?\s*'
+  '$_cur?'
+  r'\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)',
+  caseSensitive: false,
+);
+
+/// The balance a bank stated inside a notification, or null when it did not.
+double? statedBalanceIn(String? rawText) {
+  if (rawText == null || rawText.isEmpty) return null;
+  final match = kStatedBalanceRe.firstMatch(normalizeNotificationText(rawText));
+  if (match == null) return null;
+  return parseIndianAmount(match.group(1)!);
+}
+
 /// Stable fingerprint used to collapse the same notification re-posted many
 /// times (Android re-posts on update, which previously created a new row each
 /// time — 43 of 110 stored rows were byte-identical repeats).
