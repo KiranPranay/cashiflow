@@ -154,17 +154,17 @@ class _PayHubScreenState extends ConsumerState<PayHubScreen> {
             Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: AppTheme.electricMint.withOpacity(0.1),
+                color: AppTheme.defaultPrimary.withOpacity(0.1),
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: AppTheme.electricMint.withOpacity(0.3)),
+                border: Border.all(color: AppTheme.defaultPrimary.withOpacity(0.3)),
               ),
               child: Column(
                 children: [
-                  const Icon(Icons.qr_code_scanner, size: 40, color: AppTheme.electricMint),
+                  const Icon(Icons.qr_code_scanner, size: 40, color: AppTheme.defaultPrimary),
                   const SizedBox(height: 12),
                   const Text(
                     'Direct Scan & Auto-Track',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.electricMint),
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold, color: AppTheme.defaultPrimary),
                   ),
                   const SizedBox(height: 4),
                   const Text(
@@ -229,14 +229,14 @@ class _PayHubScreenState extends ConsumerState<PayHubScreen> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  const Icon(Icons.currency_rupee, color: AppTheme.electricMint, size: 36),
+                  const Icon(Icons.currency_rupee, color: AppTheme.defaultPrimary, size: 36),
                   const SizedBox(width: 8),
                   Text(
                     _amountController.text.isEmpty ? '0.00' : _amountController.text,
                     style: const TextStyle(
                       fontSize: 48,
                       fontWeight: FontWeight.bold,
-                      color: AppTheme.onSurfaceColor,
+                      color: AppTheme.darkBackground,
                     ),
                   ),
                 ],
