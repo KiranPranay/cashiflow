@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:cashi_flow/core/money.dart';
+import 'package:cashi_flow/presentation/shared/confirm_delete.dart';
 import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
@@ -390,7 +391,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   const SizedBox(width: 16),
                   Expanded(
                     child: Text(
-                      '$pendingCount review(s) pending',
+                      '$pendingCount ${pendingCount == 1 ? 'payment' : 'payments'} to check',
                       style: TextStyle(color: Theme.of(context).colorScheme.onErrorContainer, fontWeight: FontWeight.bold, fontSize: 16),
                     ),
                   ),
@@ -432,6 +433,15 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               return Dismissible(
                 key: Key(tx.id),
                 direction: DismissDirection.endToStart,
+                // Ask before the row disappears; a swipe is easy to do by
+                // accident on a scrolling list.
+                confirmDismiss: (_) => confirmDelete(
+                  context,
+                  title: 'Delete this transaction?',
+                  message: '"${tx.title}" for ${formatMoney(tx.amount)} will be '
+                      'removed from your history, and your balance will change '
+                      'to match.',
+                ),
                 background: Container(
                   alignment: Alignment.centerRight,
                   padding: const EdgeInsets.symmetric(horizontal: 24),
@@ -447,24 +457,15 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
 
                   // Balances are derived from the ledger, so removing the row
                   // is the whole operation — no reversal bookkeeping to get
-                  // wrong.
+                  // wrong, and putting it back restores every balance it
+                  // affected.
                   await repo.deleteTransaction(tx.id);
 
                   if (context.mounted) {
-                    ScaffoldMessenger.of(context).clearSnackBars();
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: const Text('Transaction deleted'),
-                        duration: const Duration(seconds: 5),
-                        action: SnackBarAction(
-                          label: 'Undo',
-                          onPressed: () async {
-                            // Putting the row back restores every balance it
-                            // affected, by construction.
-                            await repo.addTransaction(tx);
-                          },
-                        ),
-                      ),
+                    showUndoBar(
+                      context,
+                      message: 'Deleted "${tx.title}".',
+                      onUndo: () => repo.addTransaction(tx),
                     );
                   }
                 },

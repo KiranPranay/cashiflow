@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
+import 'package:cashi_flow/presentation/accounts/statement_rows.dart' show kLedgerPageSize;
 import 'package:cashi_flow/presentation/shared/transaction_editor_dialog.dart';
 
 class TransactionsScreen extends ConsumerStatefulWidget {
@@ -21,6 +22,14 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
   
   bool _showFilters = false;
 
+  /// How many rows are built. History grows without limit, so only a page is
+  /// rendered until the user asks for more.
+  int _shown = kLedgerPageSize;
+
+  /// Any change to what is being listed starts the paging over, so the user
+  /// never lands part-way down a list they have not seen the top of.
+  void _resetPaging() => _shown = kLedgerPageSize;
+
   void _clearFilters() {
     setState(() {
       _startDate = null;
@@ -28,6 +37,7 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
       _selectedAccountId = null;
       _selectedCategoryId = null;
       _sortOrder = 'Newest First';
+      _resetPaging();
     });
   }
 
@@ -44,6 +54,7 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
       setState(() {
         _startDate = range.start;
         _endDate = range.end;
+        _resetPaging();
       });
     }
   }
@@ -103,7 +114,10 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                             const DropdownMenuItem(value: null, child: Text('All Accounts')),
                             ...accounts.map((a) => DropdownMenuItem(value: a.id, child: Text(a.name)))
                           ],
-                          onChanged: (val) => setState(() => _selectedAccountId = val),
+                          onChanged: (val) => setState(() {
+                            _selectedAccountId = val;
+                            _resetPaging();
+                          }),
                         ),
                       ),
                       const SizedBox(width: 8),
@@ -116,7 +130,10 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                             const DropdownMenuItem(value: null, child: Text('All Categories')),
                             ...categories.map((c) => DropdownMenuItem(value: c.id, child: Text(c.name)))
                           ],
-                          onChanged: (val) => setState(() => _selectedCategoryId = val),
+                          onChanged: (val) => setState(() {
+                            _selectedCategoryId = val;
+                            _resetPaging();
+                          }),
                         ),
                       ),
                     ],
@@ -126,7 +143,10 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                     value: _sortOrder,
                     decoration: const InputDecoration(labelText: 'Sort By', contentPadding: EdgeInsets.symmetric(horizontal: 12)),
                     items: ['Newest First', 'Oldest First'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
-                    onChanged: (val) => setState(() => _sortOrder = val!),
+                    onChanged: (val) => setState(() {
+                      _sortOrder = val!;
+                      _resetPaging();
+                    }),
                   ),
                 ],
               ),
@@ -166,13 +186,30 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                 }
 
                 if (filteredTxs.isEmpty) {
-                  return const Center(child: Text('No transactions match the criteria.'));
+                  return const Center(child: Text('Nothing matches what you picked.'));
                 }
 
+                final hasMore = filteredTxs.length > _shown;
+                final visible = hasMore
+                    ? filteredTxs.sublist(0, _shown)
+                    : filteredTxs;
+
                 return ListView.builder(
-                  itemCount: filteredTxs.length,
+                  itemCount: visible.length + (hasMore ? 1 : 0),
                   itemBuilder: (context, index) {
-                    final tx = filteredTxs[index];
+                    if (index == visible.length) {
+                      final remaining = filteredTxs.length - visible.length;
+                      return Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+                        child: OutlinedButton.icon(
+                          onPressed: () =>
+                              setState(() => _shown += kLedgerPageSize),
+                          icon: const Icon(Icons.history_rounded, size: 18),
+                          label: Text('Show more ($remaining left)'),
+                        ),
+                      );
+                    }
+                    final tx = visible[index];
                     return ListTile(
                       onTap: () => showDialog(
                         context: context, 

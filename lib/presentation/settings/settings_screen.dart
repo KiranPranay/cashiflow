@@ -15,6 +15,7 @@ import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/core/secrets.dart';
 import 'package:cashi_flow/data/services/notification_service.dart';
 import 'package:cashi_flow/data/services/backup_service.dart';
+import 'package:cashi_flow/presentation/shared/confirm_delete.dart';
 import 'package:cashi_flow/presentation/shared/creation_dialogs.dart';
 
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -71,7 +72,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Configuration & Settings'),
+        title: const Text('Settings'),
         elevation: 0,
         backgroundColor: Colors.transparent,
       ),
@@ -128,7 +129,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       collapsedShape: const Border(),
                       leading: const Icon(Icons.account_balance_rounded, color: Colors.blue),
                       title: const Text('Accounts & Cards', style: TextStyle(fontWeight: FontWeight.w600)),
-                      subtitle: Text('${accounts.length} linked assets'),
+                      subtitle: Text('${accounts.length} ${accounts.length == 1 ? 'account' : 'accounts'}'),
                       children: [
                         ...accounts.map((acc) => ListTile(
                           contentPadding: const EdgeInsets.symmetric(horizontal: 32),
@@ -172,7 +173,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       collapsedShape: const Border(),
                       leading: const Icon(Icons.category_rounded, color: Colors.orange),
                       title: const Text('Categories', style: TextStyle(fontWeight: FontWeight.w600)),
-                      subtitle: Text('${cats.length} active tags'),
+                      subtitle: Text('${cats.length} ${cats.length == 1 ? 'category' : 'categories'}'),
                       children: [
                         ...cats.map((cat) => ListTile(
                           contentPadding: const EdgeInsets.symmetric(horizontal: 32),
@@ -199,7 +200,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   settingsAsync.when(
                     data: (settings) => ListTile(
                       leading: const Icon(Icons.auto_awesome, color: Colors.purpleAccent),
-                      title: const Text('Gemini Engine API', style: TextStyle(fontWeight: FontWeight.w600)),
+                      title: const Text('AI key', style: TextStyle(fontWeight: FontWeight.w600)),
                       // A built-in key may already be baked in; a user key (if
                       // set) only overrides it.
                       subtitle: Text(settings?.geminiApiKey != null
@@ -222,7 +223,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       final isGranted = snapshot.data ?? false;
                       return ListTile(
                         leading: const Icon(Icons.shield_rounded, color: Colors.blueGrey),
-                        title: const Text('Offline Text Sync', style: TextStyle(fontWeight: FontWeight.w600)),
+                        title: const Text('Reading payment notifications', style: TextStyle(fontWeight: FontWeight.w600)),
                         subtitle: Text(isGranted ? 'Active' : 'Missing access'),
                         trailing: Icon(isGranted ? Icons.check_circle : Icons.warning_amber_rounded, color: isGranted ? Colors.green : Colors.red),
                         onTap: () async {
@@ -238,7 +239,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ListTile(
                     leading: const Icon(Icons.battery_charging_full_rounded, color: Colors.blueGrey),
                     title: const Text('Unrestricted Battery', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Required for background processing'),
+                    subtitle: const Text('Needed so we can catch payments while the app is closed'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () {
                       ScaffoldMessenger.of(context).showSnackBar(
@@ -252,8 +253,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 _buildSettingsGroup([
                   ListTile(
                     leading: const Icon(Icons.delete_forever_rounded, color: Colors.red),
-                    title: const Text('Wipe All Data', style: TextStyle(color: Colors.red, fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Erases ledger completely'),
+                    title: const Text('Erase everything', style: TextStyle(color: Colors.red, fontWeight: FontWeight.w600)),
+                    subtitle: const Text('Deletes all your data and starts over'),
                     onTap: () => _confirmWipe(context, ref),
                   ),
                 ]),
@@ -263,14 +264,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ListTile(
                     leading: const Icon(Icons.upload_file, color: Colors.blue),
                     title: const Text('Export Backup', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Save your data locally'),
+                    subtitle: const Text('Save a copy of everything to a file'),
                     onTap: () => _exportData(context, ref),
                   ),
                   Divider(height: 1, color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.5)),
                   ListTile(
                     leading: const Icon(Icons.download_rounded, color: Colors.green),
-                    title: const Text('Restore Data', style: TextStyle(fontWeight: FontWeight.w600)),
-                    subtitle: const Text('Import from a local backup'),
+                    title: const Text('Restore from a backup', style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: const Text('Bring your data back from a saved file'),
                     onTap: () => _confirmImport(context, ref),
                   ),
                 ]),
@@ -308,9 +309,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   // --- Actions ---
 
-  void _deleteIncome(UserSettingsModel settings, String key) {
-    final newIncomes = Map<String, double>.from(settings.expectedIncomes)..remove(key);
-    ref.read(userSettingsRepositoryProvider).saveSettings(settings.copyWith(expectedIncomes: newIncomes));
+  Future<void> _deleteIncome(UserSettingsModel settings, String key) async {
+    final repo = ref.read(userSettingsRepositoryProvider);
+    final amount = settings.expectedIncomes[key] ?? 0;
+    await confirmAndDelete(
+      context,
+      title: 'Remove "$key"?',
+      message: 'This income source is used to work out what you expect to '
+          'earn each month. Your past transactions are not affected.',
+      confirmLabel: 'Remove',
+      undoMessage: 'Removed "$key".',
+      onDelete: () async {
+        final next = Map<String, double>.from(settings.expectedIncomes)..remove(key);
+        await repo.saveSettings(settings.copyWith(expectedIncomes: next));
+      },
+      onUndo: () async {
+        final current = await repo.getSettings() ?? settings;
+        final restored = Map<String, double>.from(current.expectedIncomes)
+          ..[key] = amount;
+        await repo.saveSettings(current.copyWith(expectedIncomes: restored));
+      },
+    );
   }
 
   void _showAddIncomeDialog(UserSettingsModel settings) {
@@ -340,12 +359,52 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     ));
   }
 
-  void _deleteAccount(String id) {
-    ref.read(accountRepositoryProvider).deleteAccount(id);
+  Future<void> _deleteAccount(String id) async {
+    final repo = ref.read(accountRepositoryProvider);
+    final account = await repo.getAccountById(id);
+    if (account == null) return;
+
+    // Deleting an account leaves its transactions pointing at nothing, so say
+    // how many are involved before anything is removed.
+    final txs = await ref.read(transactionRepositoryProvider).getAllTransactions();
+    final attached = txs
+        .where((t) => t.accountId == id || t.destinationAccountId == id)
+        .length;
+
+    await confirmAndDelete(
+      context,
+      title: 'Delete ${account.name.trim()}?',
+      message: attached == 0
+          ? 'Nothing is recorded against this account yet.'
+          : '$attached ${attached == 1 ? 'transaction is' : 'transactions are'} '
+              'recorded against this account. They stay in your history but '
+              'will no longer show a bank name until you move them.',
+      undoMessage: 'Deleted ${account.name.trim()}.',
+      onDelete: () => repo.deleteAccount(id),
+      onUndo: () => repo.addAccount(account),
+    );
   }
 
-  void _deleteCategory(String id) {
-    ref.read(categoryRepositoryProvider).deleteCategory(id);
+  Future<void> _deleteCategory(String id) async {
+    final repo = ref.read(categoryRepositoryProvider);
+    final category = await repo.getCategoryById(id);
+    if (category == null) return;
+
+    final txs = await ref.read(transactionRepositoryProvider).getAllTransactions();
+    final attached = txs.where((t) => t.categoryId == id).length;
+
+    await confirmAndDelete(
+      context,
+      title: 'Delete "${category.name}"?',
+      message: attached == 0
+          ? 'Nothing is filed under this category yet.'
+          : '$attached ${attached == 1 ? 'transaction is' : 'transactions are'} '
+              'filed under it. They stay in your history but will no longer '
+              'show a category.',
+      undoMessage: 'Deleted "${category.name}".',
+      onDelete: () => repo.deleteCategory(id),
+      onUndo: () => repo.addCategory(category),
+    );
   }
 
   void _exportData(BuildContext context, WidgetRef ref) async {
@@ -362,63 +421,99 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   void _confirmImport(BuildContext context, WidgetRef ref) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Warning', style: TextStyle(color: Colors.orange)),
-        content: const Text('Restoring a backup will irrevocably OVERWRITE all current data. Do you wish to proceed?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true), 
-            style: FilledButton.styleFrom(backgroundColor: Colors.orange),
-            child: const Text('Proceed & Overwrite')
-          ),
-        ],
-      ),
-    );
+    final txBox = Hive.box<TransactionModel>('transactions_v2');
+    final accBox = Hive.box<AccountModel>('accounts');
+    final catBox = Hive.box<CategoryModel>('categories');
+    final setBox = Hive.box<UserSettingsModel>('user_settings');
 
-    if (confirmed == true) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Awaiting file selection...')));
-      final backupSvc = ref.read(backupServiceProvider);
-      final success = await backupSvc.importBackup();
-      if (mounted) {
-        if (success) {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Data restored successfully! Restarting...')));
-          context.go('/onboarding');
-        } else {
-          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Import cancelled or data invalid.')));
-        }
-      }
+    final ok = await confirmDelete(
+      context,
+      title: 'Replace your data with a backup?',
+      message: 'Everything in the app right now — ${txBox.length} transactions, '
+          'your accounts, categories and settings — is replaced by what is in '
+          'the backup file you pick. You will have a few seconds to undo it.',
+      confirmLabel: 'Choose a file',
+    );
+    if (!ok) return;
+
+    // Snapshot before the import so the undo can put the old data back.
+    final txs = {for (final t in txBox.values) t.id: t};
+    final accounts = {for (final a in accBox.values) a.id: a};
+    final categories = {for (final c in catBox.values) c.id: c};
+    final settings = setBox.get('settings');
+
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Pick your backup file...')));
     }
+    final restored = await ref.read(backupServiceProvider).importBackup();
+    if (!mounted) return;
+
+    if (!restored) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Nothing was changed — no file chosen, or the file could not be read.')),
+      );
+      return;
+    }
+
+    showUndoBar(
+      context,
+      message: 'Backup restored.',
+      window: const Duration(seconds: 10),
+      onUndo: () async {
+        await txBox.clear();
+        await accBox.clear();
+        await catBox.clear();
+        await setBox.clear();
+        await txBox.putAll(txs);
+        await accBox.putAll(accounts);
+        await catBox.putAll(categories);
+        if (settings != null) await setBox.put('settings', settings);
+      },
+    );
+    context.go('/');
   }
 
   void _confirmWipe(BuildContext context, WidgetRef ref) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Red Alert', style: TextStyle(color: Colors.red)),
-        content: const Text('Are you unconditionally sure you want to wipe everything and restart the app?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true), 
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
-            child: const Text('Wipe Everything')
-          ),
-        ],
-      ),
-    );
+    final txBox = Hive.box<TransactionModel>('transactions_v2');
+    final accBox = Hive.box<AccountModel>('accounts');
+    final catBox = Hive.box<CategoryModel>('categories');
+    final setBox = Hive.box<UserSettingsModel>('user_settings');
 
-    if (confirmed == true) {
-      await Hive.box<TransactionModel>('transactions_v2').clear();
-      await Hive.box<AccountModel>('accounts').clear();
-      await Hive.box<CategoryModel>('categories').clear();
-      await Hive.box<UserSettingsModel>('user_settings').clear();
-      if (context.mounted) {
-        context.go('/onboarding');
-      }
-    }
+    final ok = await confirmDelete(
+      context,
+      title: 'Erase everything?',
+      message: 'This clears all ${txBox.length} transactions, your accounts, '
+          'your categories and your settings, and starts the app over from '
+          'setup. You will have a few seconds to undo it.',
+      confirmLabel: 'Erase everything',
+    );
+    if (!ok) return;
+
+    // Hold a copy in memory so the undo below can genuinely put it all back.
+    final txs = {for (final t in txBox.values) t.id: t};
+    final accounts = {for (final a in accBox.values) a.id: a};
+    final categories = {for (final c in catBox.values) c.id: c};
+    final settings = setBox.get('settings');
+
+    await txBox.clear();
+    await accBox.clear();
+    await catBox.clear();
+    await setBox.clear();
+
+    if (!context.mounted) return;
+    showUndoBar(
+      context,
+      message: 'Everything erased.',
+      window: const Duration(seconds: 10),
+      onUndo: () async {
+        await txBox.putAll(txs);
+        await accBox.putAll(accounts);
+        await catBox.putAll(categories);
+        if (settings != null) await setBox.put('settings', settings);
+      },
+    );
+    context.go('/onboarding');
   }
 
   void _showEditGeminiKeyDialog(UserSettingsModel? settings) {

@@ -5,6 +5,8 @@ import 'package:cashi_flow/domain/models/transaction_model.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
+import 'package:cashi_flow/core/money.dart';
+import 'package:cashi_flow/presentation/shared/confirm_delete.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/presentation/shared/searchable_picker.dart';
@@ -126,14 +128,31 @@ class _TransactionEditorDialogState extends ConsumerState<TransactionEditorDialo
 
   void _discard() async {
     final repo = ref.read(transactionRepositoryProvider);
+    final tx = widget.tx;
+    final reviewing = tx.status == 'needs_review';
+
+    final ok = await confirmDelete(
+      context,
+      title: reviewing ? 'Ignore this one?' : 'Delete this transaction?',
+      message: reviewing
+          ? 'We picked this up from a notification. Ignoring it removes it '
+              'from your history and your balance.'
+          : '"${tx.title}" for ${formatMoney(tx.amount)} will be removed from '
+              'your history, and your balance will go back up by that amount.',
+      confirmLabel: reviewing ? 'Ignore' : 'Delete',
+    );
+    if (!ok) return;
 
     // Removing the row removes its effect on every balance it touched.
-    await repo.deleteTransaction(widget.tx.id);
-    
-    if (mounted) {
-       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Transaction removed.')));
-       context.pop();
-    }
+    await repo.deleteTransaction(tx.id);
+
+    if (!mounted) return;
+    context.pop();
+    showUndoBar(
+      context,
+      message: reviewing ? 'Ignored "${tx.title}".' : 'Deleted "${tx.title}".',
+      onUndo: () => repo.addTransaction(tx),
+    );
   }
 
   @override
