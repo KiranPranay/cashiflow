@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
+import 'package:cashi_flow/data/services/notification_service.dart';
 import 'package:cashi_flow/presentation/shared/transaction_editor_dialog.dart';
+import 'package:cashi_flow/presentation/shared/last_scanned_label.dart';
 
 class InboxScreen extends ConsumerWidget {
   const InboxScreen({super.key});
@@ -13,7 +15,25 @@ class InboxScreen extends ConsumerWidget {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Review Inbox')),
-      body: transactionsAsync.when(
+      body: Column(
+        children: [
+          // Last-scanned indicator + manual "Scan now" trigger.
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 8, 0),
+            child: Row(
+              children: [
+                const Expanded(child: LastScannedLabel(showSyncAction: false)),
+                TextButton.icon(
+                  onPressed: () =>
+                      ref.read(notificationServiceProvider).syncOfflineQueue(),
+                  icon: const Icon(Icons.sync_rounded, size: 18),
+                  label: const Text('Scan now'),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: transactionsAsync.when(
         data: (txs) {
           final pending = txs.where((t) => t.status == 'needs_review').toList();
           
@@ -73,6 +93,9 @@ class InboxScreen extends ConsumerWidget {
         },
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, s) => Center(child: Text('Error: $e')),
+            ),
+          ),
+        ],
       ),
     );
   }

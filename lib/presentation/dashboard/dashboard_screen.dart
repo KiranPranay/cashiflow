@@ -8,6 +8,8 @@ import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
 import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
 import 'package:cashi_flow/presentation/shared/transaction_editor_dialog.dart';
+import 'package:cashi_flow/presentation/shared/last_scanned_label.dart';
+import 'package:cashi_flow/data/services/notification_service.dart';
 
 class DashboardScreen extends ConsumerStatefulWidget {
   const DashboardScreen({super.key});
@@ -30,14 +32,17 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       extendBody: true, // required for notched FAB transparent overlay
       body: SafeArea(
         bottom: false,
-        child: CustomScrollView(
-          physics: const BouncingScrollPhysics(),
+        // Pull down anywhere on the dashboard to manually trigger a sync.
+        child: RefreshIndicator(
+          onRefresh: () => ref.read(notificationServiceProvider).syncOfflineQueue(),
+          child: CustomScrollView(
+          physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
           slivers: [
             SliverAppBar(
               backgroundColor: Colors.transparent,
               elevation: 0,
               pinned: true,
-              title: const Text('Dashboard', 
+              title: const Text('Dashboard',
                 style: TextStyle(fontWeight: FontWeight.w800, fontSize: 20)),
               centerTitle: true,
               actions: [
@@ -47,7 +52,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 ),
               ],
             ),
-            
+
+            // Last-scanned indicator (tap to sync). Lives under the title.
+            const SliverToBoxAdapter(
+              child: Padding(
+                padding: EdgeInsets.only(left: 24, right: 24, bottom: 4),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: LastScannedLabel(),
+                ),
+              ),
+            ),
+
             // Hero Dashboard Stack
             SliverToBoxAdapter(
               child: Padding(
@@ -77,6 +93,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             _buildRecentTransactions(transactionsAsync),
             const SliverToBoxAdapter(child: SizedBox(height: 120)), // Padding for bottom nav
           ],
+        ),
         ),
       ),
     );
