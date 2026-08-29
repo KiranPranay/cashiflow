@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:cashi_flow/core/notification_rules.dart';
 import 'package:cashi_flow/core/secrets.dart';
+import 'package:cashi_flow/data/services/background_screening.dart';
 import 'package:cashi_flow/data/services/transaction_screener.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
@@ -169,11 +170,25 @@ class NotificationService {
     final categories = await _categoryRepo.watchCategories().first;
 
     // ── Pass 1: deterministic, on-device. Drops obvious promos for free. ──
+    // Items the background isolate already judged carry their verdict with
+    // them; those skip straight to being written, so opening the app after a
+    // spell away is instant instead of waiting on the network.
     final survivors = <_Candidate>[];
+    final preScreened = <int, ScreenedItem>{};
     for (final data in items) {
       final id = data['messageId'];
       final rawTitle = data['rawTitle'] ?? '';
       final rawText = data['rawText'] ?? '';
+
+      final alreadyScreened = screenedItemFrom(data);
+      if (alreadyScreened != null) {
+        preScreened[survivors.length] = alreadyScreened;
+        survivors.add(_Candidate(
+          data: data,
+          local: screenNotification(rawTitle, rawText),
+        ));
+        continue;
+      }
 
       final local = screenNotification(rawTitle, rawText);
       if (local.verdict == ScreenVerdict.rejected) {
@@ -187,28 +202,39 @@ class NotificationService {
     }
     if (survivors.isEmpty) return handled;
 
-    // ── Pass 2: AI screening. Vetoes what the rules could not judge and
-    //    fills in merchant, account and category for everything else. ──
-    List<ScreenedItem>? verdicts;
+    // ── Pass 2: AI screening, for the items the background pass did not
+    //    already judge. Sending those again would pay for the same answer. ──
+    final verdicts = <int, ScreenedItem>{...preScreened};
+    final unscreened = [
+      for (var i = 0; i < survivors.length; i++)
+        if (!preScreened.containsKey(i)) i
+    ];
     final key = _resolveGeminiKey(settings);
-    if (key != null && key.isNotEmpty) {
+    if (unscreened.isNotEmpty && key != null && key.isNotEmpty) {
       final screener = TransactionScreener(
         apiKey: key,
         userName: _primaryAccountHolder(settings),
       );
-      verdicts = await screener.screen(
-        survivors
-            .map((c) => ScreenRequest(c.data['rawTitle'] ?? '', c.data['rawText'] ?? ''))
-            .toList(),
+      final results = await screener.screen(
+        [
+          for (final i in unscreened)
+            ScreenRequest(survivors[i].data['rawTitle'] ?? '',
+                survivors[i].data['rawText'] ?? '')
+        ],
         accounts,
         categories,
       );
+      if (results != null) {
+        for (var j = 0; j < unscreened.length && j < results.length; j++) {
+          verdicts[unscreened[j]] = results[j];
+        }
+      }
     }
 
     // ── Pass 3: persist. ──
     for (var i = 0; i < survivors.length; i++) {
       final c = survivors[i];
-      final ai = (verdicts != null && i < verdicts.length) ? verdicts[i] : null;
+      final ai = verdicts[i];
 
       if (ai != null && !ai.isTransaction) {
         print('Rejected by AI (${ai.reason}): ${c.data['rawTitle']}');

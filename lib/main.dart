@@ -8,7 +8,11 @@ import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
 import 'package:dynamic_color/dynamic_color.dart';
+import 'package:cashi_flow/data/services/background_screening.dart';
 import 'package:cashi_flow/data/services/notification_service.dart';
+import 'package:cashi_flow/domain/providers/account_providers.dart';
+import 'package:cashi_flow/domain/providers/category_providers.dart';
+import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
 import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/presentation/core/router.dart';
 import 'package:cashi_flow/presentation/core/theme.dart';
@@ -127,6 +131,11 @@ class _CashiFlowAppState extends ConsumerState<CashiFlowApp>
     // independent of which screen mounts first.
     ref.read(notificationServiceProvider).syncOfflineQueue();
 
+    // Claim the foreground so the background isolate stands down, and hand the
+    // native side what it needs to screen captures while the app is closed.
+    setAppForeground(true);
+    _publishBackgroundContext();
+
     quickActions.initialize((String shortcutType) {
       if (shortcutType == 'action_scan') {
         ref.read(routerProvider).push('/scan');
@@ -145,6 +154,7 @@ class _CashiFlowAppState extends ConsumerState<CashiFlowApp>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    setAppForeground(false);
     super.dispose();
   }
 
@@ -154,7 +164,33 @@ class _CashiFlowAppState extends ConsumerState<CashiFlowApp>
     // foreground — fixes delayed/missed transactions that previously only synced
     // when the Dashboard happened to mount the provider.
     if (state == AppLifecycleState.resumed) {
+      setAppForeground(true);
       ref.read(notificationServiceProvider).syncOfflineQueue();
+      _publishBackgroundContext();
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      // Hand the queue back to the background isolate on the way out.
+      setAppForeground(false);
+    }
+  }
+
+  /// Mirrors the accounts, categories, holder name and API key the background
+  /// isolate needs. It cannot read Hive itself — two isolates opening the same
+  /// box fight over its lock — so the app publishes a snapshot instead.
+  Future<void> _publishBackgroundContext() async {
+    try {
+      final accounts = await ref.read(accountRepositoryProvider).watchAccounts().first;
+      final categories =
+          await ref.read(categoryRepositoryProvider).watchCategories().first;
+      final settings = await ref.read(userSettingsRepositoryProvider).getSettings();
+      await registerBackgroundScreening(
+        accounts: accounts,
+        categories: categories,
+        accountHolderName: settings?.accountHolderName?.trim() ?? '',
+        apiKey: settings?.geminiApiKey,
+      );
+    } catch (e) {
+      print('Could not publish background screening context: $e');
     }
   }
 

@@ -1,6 +1,7 @@
 package com.weberq.cashiflow
 
 import android.app.Notification
+import android.content.ComponentName
 import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -149,7 +150,45 @@ class UpiNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    /**
+     * Android drops the binding on low memory, an app update, or a force-stop.
+     * Without asking for it back the listener stays dead until the next reboot
+     * or until the user toggles the permission by hand — which is exactly how
+     * payments go missing.
+     */
+    override fun onListenerDisconnected() {
+        Log.w(TAG, "Listener disconnected; asking Android to rebind.")
+        try {
+            requestRebind(ComponentName(this, UpiNotificationListenerService::class.java))
+        } catch (e: Exception) {
+            Log.e(TAG, "Rebind request failed", e)
+        }
+    }
+
+    /**
+     * On (re)connect, sweep the notifications still on screen. Anything that
+     * arrived while we were unbound is picked up here rather than lost.
+     */
+    override fun onListenerConnected() {
+        Log.d(TAG, "Listener connected; sweeping notifications already on screen.")
+        try {
+            activeNotifications?.forEach { capture(it, live = false) }
+        } catch (e: Exception) {
+            Log.e(TAG, "Could not sweep active notifications", e)
+        }
+        BackgroundScreener.requestScreening(applicationContext)
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        capture(sbn, live = true)
+    }
+
+    /**
+     * Reads one notification and queues it if it looks like a completed
+     * payment. [live] is false for the catch-up sweep, where the app is not
+     * necessarily listening.
+     */
+    private fun capture(sbn: StatusBarNotification?, live: Boolean) {
         sbn ?: return
         val pkg = sbn.packageName ?: return
 
@@ -193,7 +232,11 @@ class UpiNotificationListenerService : NotificationListenerService() {
         if (!queueNotification(mutableParsed)) return
 
         // Also attempt a live UI dispatch if the app happens to be open.
-        onPaymentNotification?.invoke(mutableParsed)
+        if (live) onPaymentNotification?.invoke(mutableParsed)
+
+        // And screen it now, even with the app closed, so nothing waits for
+        // the user to next open it.
+        BackgroundScreener.requestScreening(applicationContext)
     }
 
     private fun normalize(s: String): String = s.replace(Regex("""\s+"""), " ").trim()

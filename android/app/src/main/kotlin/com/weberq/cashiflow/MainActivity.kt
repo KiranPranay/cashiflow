@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.service.notification.NotificationListenerService
 import android.text.TextUtils
 import android.content.Context
 import io.flutter.embedding.android.FlutterActivity
@@ -19,6 +20,32 @@ class MainActivity : FlutterActivity() {
     private val UPI_CHANNEL = "com.weberq.cashiflow/upi"
     private val NOTIF_CHANNEL = "com.weberq.cashiflow/notifications"
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    override fun onResume() {
+        super.onResume()
+        NotificationQueue.setAppInForeground(applicationContext, true)
+        BackgroundScreener.shutdown()
+        // Cheap insurance: if the binding was dropped while we were away, ask
+        // for it back now rather than waiting for a reboot.
+        requestListenerRebind()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        NotificationQueue.setAppInForeground(applicationContext, false)
+    }
+
+    /** Nudges Android to re-bind the notification listener. */
+    private fun requestListenerRebind() {
+        try {
+            if (!isNotificationAccessGranted()) return
+            NotificationListenerService.requestRebind(
+                ComponentName(this, UpiNotificationListenerService::class.java)
+            )
+        } catch (e: Exception) {
+            android.util.Log.e("MainActivity", "Rebind request failed", e)
+        }
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -36,6 +63,43 @@ class MainActivity : FlutterActivity() {
                     }
                     "getPendingNotifications" -> handleGetPendingNotifications(result)
                     "removeQueuedNotification" -> handleRemoveQueuedNotification(call.argument("id"), result)
+                    // Lets the notification listener launch Dart with no
+                    // Activity, so captures are screened while the app is shut.
+                    "registerBackgroundEntrypoint" -> {
+                        val handle = call.argument<Any>("handle")
+                        val raw = when (handle) {
+                            is Long -> handle
+                            is Int -> handle.toLong()
+                            is Number -> handle.toLong()
+                            else -> 0L
+                        }
+                        if (raw == 0L) {
+                            result.error("INVALID_ARGS", "handle is required", null)
+                        } else {
+                            BackgroundScreener.saveEntrypoint(applicationContext, raw)
+                            result.success(true)
+                        }
+                    }
+                    // The background isolate stands down while the app is open,
+                    // where the UI isolate is already draining the queue.
+                    "setAppForeground" -> {
+                        val value = call.argument<Boolean>("value") ?: false
+                        NotificationQueue.setAppInForeground(applicationContext, value)
+                        if (value) BackgroundScreener.shutdown()
+                        result.success(true)
+                    }
+                    // Accounts, categories and the API key live in Hive, which
+                    // the background isolate must not open. The app mirrors what
+                    // the screener needs into shared prefs instead.
+                    "setScreeningContext" -> {
+                        val json = call.argument<String>("json") ?: "{}"
+                        NotificationQueue.writeScreeningContext(applicationContext, json)
+                        result.success(true)
+                    }
+                    "requestListenerRebind" -> {
+                        requestListenerRebind()
+                        result.success(true)
+                    }
                     else -> result.notImplemented()
                 }
             }
