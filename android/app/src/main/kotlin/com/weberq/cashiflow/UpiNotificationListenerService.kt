@@ -1,5 +1,6 @@
 package com.weberq.cashiflow
 
+import android.app.Notification
 import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
@@ -16,14 +17,23 @@ import java.util.UUID
  *    bank, and SMS apps and nothing else. Every other app is rejected at the
  *    earliest possible point (see [onNotificationPosted]), so unrelated/private
  *    notifications (chats, email, etc.) are never read or stored.
- *  - LOCAL-FIRST: text is parsed on-device with regex here ([parsePaymentNotification]).
- *    The Dart side re-parses locally and only calls Gemini as a fallback when no
- *    amount can be extracted — so the common case never leaves the device.
+ *  - CONTENT GATE: an allowlisted app still sends promos, OTPs, bill reminders
+ *    and mandate confirmations. [looksLikeCompletedPayment] rejects those here,
+ *    so marketing text is never queued, never stored, and never sent to AI.
+ *    Keep it in sync with lib/core/notification_rules.dart.
+ *  - LOCAL-FIRST: text is parsed on-device with regex here
+ *    ([parsePaymentNotification]); Dart re-screens and only then may call AI.
  */
 class UpiNotificationListenerService : NotificationListenerService() {
 
     companion object {
         private const val TAG = "UpiNotifListener"
+
+        /** Cap on the persisted queue so a long offline stretch can't grow it forever. */
+        private const val MAX_QUEUE = 300
+
+        /** Window in which an identical notification is treated as a re-post. */
+        private const val DEDUPE_WINDOW_MS = 48L * 60 * 60 * 1000
 
         /**
          * The ONLY packages we ever inspect. Anything not in this set is ignored
@@ -37,11 +47,15 @@ class UpiNotificationListenerService : NotificationListenerService() {
             "net.one97.paytm",                        // Paytm
             "in.org.npci.upiapp",                     // BHIM
             "in.amazon.mShop.android.shopping",       // Amazon (Amazon Pay)
-            "com.whatsapp",                           // WhatsApp Pay
             "com.dreamplug.androidapp",               // CRED
             "com.mobikwik_new",                       // MobiKwik
             "com.freecharge.android",                 // Freecharge
             "com.google.android.apps.walletnfcrel",   // Google Wallet
+
+            // NOTE: com.whatsapp is deliberately NOT allowlisted. WhatsApp Pay
+            // receipts are rare, but every group message would be read and its
+            // text stored — on real device data that produced news headlines and
+            // chat excerpts logged as transactions.
 
             // ── Bank apps ──
             "com.sbi.lotusintouch",                   // SBI YONO
@@ -53,7 +67,8 @@ class UpiNotificationListenerService : NotificationListenerService() {
             "com.fss.pnbpsp",                         // PNB
             "com.msf.kbank.mobile",                   // Kotak 811
             "com.YES_BANK",                           // Yes Bank (verify on device)
-            // Add more bank packages here as needed, e.g. com.infrasofttech.* apps.
+            "com.jupiter.money",                      // Jupiter (Federal Bank)
+            "com.unionbank.ebanking.online",          // Union Bank
 
             // ── SMS apps (bank SMS arrives as notifications here) ──
             "com.google.android.apps.messaging",      // Google Messages
@@ -65,6 +80,73 @@ class UpiNotificationListenerService : NotificationListenerService() {
 
         // Singleton callback to send data to the Flutter side (live dispatch).
         var onPaymentNotification: ((Map<String, String>) -> Unit)? = null
+
+        private const val CUR = """(?:₹|rs\.?|inr)"""
+        private const val AMT = """[0-9][0-9,]*(?:\.[0-9]{1,2})?"""
+
+        /**
+         * Money that has ALREADY moved. Anchored to a currency token or an
+         * explicit banking verb so marketing prose cannot match by accident.
+         */
+        private val TXN_PATTERNS = listOf(
+            """\b(?:debited|credited)\b""",
+            """\bsent\s+$CUR\s*$AMT\s+(?:from|to)\b""",
+            """\breceived\s+$CUR?\s*$AMT\s+(?:in|from)\b""",
+            """$CUR\s*$AMT\s+spent\b""",
+            """\bspent\s+$CUR\s*$AMT""",
+            """\bpaid\s+$CUR\s*$AMT""",
+            """$CUR\s*$AMT\s+added to\b""",
+            """\badded to\s+.{0,40}(?:wallet|balance)\b""",
+            """\bwithdrawn\b""",
+            """\bpayment of\s+$CUR\s*$AMT\b.{0,80}\b(?:completed|successful|success)\b""",
+            """\bbill payment of\s+$CUR\s*$AMT\b.{0,40}\bsuccessful\b""",
+            """\brecharge of\b.{0,60}\bis successful\b""",
+            """$CUR\s*$AMT\s+at\s+.{2,40}:\s*paid with\b""",
+        ).map { Regex(it, RegexOption.IGNORE_CASE) }
+
+        /** Hard vetoes: a hit means "not a completed transaction". */
+        private val VETO_PATTERNS = listOf(
+            // OTP — the payment has not completed yet
+            """\botp\b""", """\bone[- ]time password\b""", """do not share""",
+            // Future-dated obligations
+            """\bdue on\b""", """\bdue by\b""", """\bis due\b""", """\bdue in\b""",
+            """\bdue date\b""", """\btotal due\b""", """\bbill ready\b""",
+            """\bbill pending\b""", """\bhas been generated\b""",
+            """\bwill be (?:debited|deducted|charged)\b""", """\bpay now\b""",
+            """\boverdue\b""",
+            // Autopay / mandate setup
+            """\bmandate\b""", """\bautopay\b""", """\bhas been set ?up\b""",
+            """\bsetup successfully\b""",
+            // Offers and marketing
+            """\bcashback\b""", """\bcoupon\b""", """\buse code\b""",
+            """\bpromo code\b""", """\bvoucher\b""", """\bt&c\b""",
+            """\bapply now\b""", """\bbuy now\b""", """\bshop now\b""",
+            """\border now\b""", """\bget up to\b""", """\bup ?to\s*₹""",
+            """\bupto\b""", """\bstarting (?:at|@|as)\b""", """\bpre[- ]approved\b""",
+            """\beligib""", """\bunsubscribe\b""", """\bredeem\b""",
+            """\bflat\s*(?:₹|rs)""", """[0-9]+\s*%\s*off\b""", """\bdiscount\b""",
+            """\bsave up to\b""", """\blimited (?:time|period)\b""", """\bhurry\b""",
+            """\bclaim your\b""", """\bcongratulations!""", """\bfree\b""",
+            """\bsale\b""", """\breward\b""", """\bwin\b""",
+            """\bloan\b.{0,40}\b(?:offer|update|limit|status)\b""",
+            """\bpersonal loan\b""", """\binterest rates?\b""", """\bsip\b""",
+            """\binvest\b""", """\binsurance\b""",
+            // Statements / informational
+            """\bfund bal\b""", """\bsecurities bal\b""", """\bportfolio\b""",
+            """\bholdings\b""", """\bstatement\b""", """\bemi\b""",
+        ).map { Regex(it, RegexOption.IGNORE_CASE) }
+
+        /**
+         * True when the text records money that actually moved. Mirrors
+         * `screenNotification` in lib/core/notification_rules.dart: a veto with
+         * no transaction pattern is rejected outright; anything else is passed
+         * to Dart, which screens it further (and may call AI).
+         */
+        fun looksLikeCompletedPayment(text: String): Boolean {
+            val hasTxn = TXN_PATTERNS.any { it.containsMatchIn(text) }
+            val hasVeto = VETO_PATTERNS.any { it.containsMatchIn(text) }
+            return hasTxn || !hasVeto
+        }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -74,50 +156,88 @@ class UpiNotificationListenerService : NotificationListenerService() {
         // EARLIEST REJECTION: ignore everything that isn't an allowlisted app.
         if (pkg !in ALLOWED_PACKAGES) return
 
-        val extras = sbn.notification.extras ?: return
+        val notification = sbn.notification ?: return
+
+        // Group summaries repeat their children's text, and ongoing notifications
+        // (music, downloads, "syncing") are re-posted constantly. Both produced
+        // duplicate rows on real data.
+        val flags = notification.flags
+        if (flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        if (flags and Notification.FLAG_ONGOING_EVENT != 0) return
+
+        val extras = notification.extras ?: return
         val title = extras.getCharSequence("android.title")?.toString() ?: ""
         val text = extras.getCharSequence("android.text")?.toString() ?: ""
         val bigText = extras.getCharSequence("android.bigText")?.toString() ?: text
 
-        Log.d(TAG, "Allowlisted notification from $pkg => title='$title', text='$bigText'")
+        val combined = normalize("$title $bigText")
 
-        val parsed = parsePaymentNotification(pkg, title, bigText)
-        if (parsed != null) {
-            val mutableParsed = parsed.toMutableMap()
-            mutableParsed["messageId"] = UUID.randomUUID().toString()
-            // Stamp the real arrival time (epoch millis). Critical so a
-            // notification synced hours later is recorded at its true time.
-            mutableParsed["postedAt"] = System.currentTimeMillis().toString()
-
-            Log.d(TAG, "Parsed payment: $mutableParsed")
-
-            // Persist to disk until Flutter explicitly deletes it.
-            queueNotification(mutableParsed)
-
-            // Also attempt a live UI dispatch if the app happens to be open.
-            onPaymentNotification?.invoke(mutableParsed)
+        // CONTENT GATE: drop promos, OTPs, reminders and mandates right here so
+        // their text is never queued or stored.
+        if (!looksLikeCompletedPayment(combined)) {
+            Log.d(TAG, "Filtered out non-payment notification from $pkg")
+            return
         }
+
+        val parsed = parsePaymentNotification(pkg, title, bigText) ?: return
+        val mutableParsed = parsed.toMutableMap()
+        mutableParsed["messageId"] = UUID.randomUUID().toString()
+        // Use the notification's own post time, not "now": during a queue drain
+        // these differ by hours and the transaction must carry its real time.
+        mutableParsed["postedAt"] = sbn.postTime.toString()
+        mutableParsed["fingerprint"] = fingerprint(combined)
+
+        Log.d(TAG, "Parsed payment from $pkg: amount=${parsed["amount"]} ref=${parsed["reference"]}")
+
+        // Persist to disk until Flutter explicitly deletes it.
+        if (!queueNotification(mutableParsed)) return
+
+        // Also attempt a live UI dispatch if the app happens to be open.
+        onPaymentNotification?.invoke(mutableParsed)
     }
 
-    private fun queueNotification(parsed: Map<String, String>) {
-        val prefs = applicationContext.getSharedPreferences("cashiflow_notifications", Context.MODE_PRIVATE)
+    private fun normalize(s: String): String = s.replace(Regex("""\s+"""), " ").trim()
+
+    /** Stable key for "the same notification text", used to drop re-posts. */
+    private fun fingerprint(combined: String): String =
+        combined.lowercase().let { if (it.length <= 160) it else it.substring(0, 160) }
+
+    /**
+     * Appends to the on-disk queue. Returns false when the item was a duplicate
+     * and therefore not queued.
+     */
+    private fun queueNotification(parsed: Map<String, String>): Boolean {
+        val prefs = applicationContext.getSharedPreferences(
+            "cashiflow_notifications", Context.MODE_PRIVATE)
         val currentQueueStr = prefs.getString("pending_sms", "[]")
 
         try {
             val jsonArray = JSONArray(currentQueueStr)
+            val now = System.currentTimeMillis()
 
-            // DEDUPE: a single payment can fire multiple notifications (app +
-            // bank SMS). If an item with the same amount + reference is already
-            // queued, skip it. We only dedupe on a NON-EMPTY reference so two
-            // genuine same-amount payments without a reference aren't collapsed.
+            // DEDUPE. Android re-posts a notification whenever it updates, and
+            // apps re-send the same promo repeatedly — on real device data 43 of
+            // 110 stored rows were byte-identical repeats. Two keys:
+            //  (a) amount + non-empty reference (the same payment from two apps)
+            //  (b) the notification text itself, within DEDUPE_WINDOW_MS
             val newAmount = parsed["amount"] ?: ""
             val newRef = parsed["reference"] ?: ""
-            if (newRef.isNotEmpty()) {
-                for (i in 0 until jsonArray.length()) {
-                    val obj = jsonArray.optJSONObject(i) ?: continue
-                    if (obj.optString("amount") == newAmount && obj.optString("reference") == newRef) {
-                        Log.d(TAG, "Duplicate (amount=$newAmount, ref=$newRef) already queued; skipping.")
-                        return
+            val newPrint = parsed["fingerprint"] ?: ""
+
+            for (i in 0 until jsonArray.length()) {
+                val obj = jsonArray.optJSONObject(i) ?: continue
+                if (newRef.isNotEmpty() &&
+                    obj.optString("amount") == newAmount &&
+                    obj.optString("reference") == newRef
+                ) {
+                    Log.d(TAG, "Duplicate (amount=$newAmount, ref=$newRef) already queued; skipping.")
+                    return false
+                }
+                if (newPrint.isNotEmpty() && obj.optString("fingerprint") == newPrint) {
+                    val age = now - obj.optString("postedAt").toLongOrNull().let { it ?: 0L }
+                    if (age in 0..DEDUPE_WINDOW_MS) {
+                        Log.d(TAG, "Duplicate notification text already queued; skipping.")
+                        return false
                     }
                 }
             }
@@ -126,53 +246,62 @@ class UpiNotificationListenerService : NotificationListenerService() {
             parsed.forEach { (key, value) -> jsonObject.put(key, value) }
             jsonArray.put(jsonObject)
 
-            prefs.edit().putString("pending_sms", jsonArray.toString()).apply()
-            Log.d(TAG, "Queued notification locally. Queue size: ${jsonArray.length()}")
+            // Trim the oldest entries if the queue has grown past the cap.
+            val trimmed = if (jsonArray.length() > MAX_QUEUE) {
+                JSONArray().also { out ->
+                    for (i in (jsonArray.length() - MAX_QUEUE) until jsonArray.length()) {
+                        out.put(jsonArray.get(i))
+                    }
+                }
+            } else {
+                jsonArray
+            }
+
+            prefs.edit().putString("pending_sms", trimmed.toString()).apply()
+            Log.d(TAG, "Queued notification locally. Queue size: ${trimmed.length()}")
+            return true
         } catch (e: Exception) {
             Log.e(TAG, "Failed to queue notification", e)
+            return false
         }
     }
 
     /**
      * On-device regex parse of a payment notification.
      * Returns a map with keys: amount, type, payee, reference, status, app,
-     * package, rawTitle, rawText — or null if there is no money context at all.
+     * package, rawTitle, rawText — or null if there is no amount at all.
      */
     private fun parsePaymentNotification(
         pkg: String,
         title: String,
         text: String
     ): Map<String, String>? {
-        val combined = "$title $text"
+        val combined = normalize("$title $text")
 
-        // AMOUNT: ₹ / Rs / Rs. / INR, optional space, optional thousands commas,
-        // optional 1-2 decimal places. e.g. "₹1,234.50", "Rs.500", "INR 250".
-        val amountRegex = Regex(
-            """(?:₹|rs\.?|inr)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)""",
-            RegexOption.IGNORE_CASE
-        )
+        // AMOUNT: ₹ / Rs / Rs. / INR, optional space, optional thousands commas
+        // (including Indian lakh grouping), optional 1-2 decimal places.
+        val amountRegex = Regex("""$CUR\s*($AMT)""", RegexOption.IGNORE_CASE)
         val amount = amountRegex.find(combined)?.groupValues?.get(1)?.replace(",", "")
+            ?: return null
 
         // TYPE: credited/received/added => Income; debited/paid/sent/spent/
         // transferred/withdrawn/purchase => Expense. Default to Expense.
-        val isIncome = combined.containsAny("credited", "received", "added")
+        val isIncome = combined.containsAny("credited", "received", "added to", "deposited")
         val isExpense = combined.containsAny(
             "debited", "paid", "sent", "spent", "transferred", "withdrawn", "purchase"
         )
         val type = if (isIncome && !isExpense) "Income" else "Expense"
 
-        // REFERENCE: UPI Ref / UTR / Ref No / txn id patterns. Captures the
-        // trailing alphanumeric id (>= 6 chars). e.g. "UPI Ref 2026...",
-        // "Ref no 123456789012", "UTR: ABCD1234".
+        // REFERENCE: UPI Ref / UTR / Ref No / txn id patterns.
         val refRegex = Regex(
             """(?:upi\s*ref(?:erence)?(?:\s*(?:no|number|id))?|ref(?:erence)?\s*(?:no\.?|number|id)?|utr|txn\s*(?:id|no)?|transaction\s*id)\s*[:#-]?\s*([a-z0-9]{6,})""",
             RegexOption.IGNORE_CASE
         )
         val reference = refRegex.find(combined)?.groupValues?.get(1) ?: ""
 
-        // PAYEE: best-effort recipient/sender after "to"/"from"/"paid".
+        // PAYEE: counterparty after "to"/"from", stopping before dates and refs.
         val payeeRegex = Regex(
-            """(?:to|from|paid)\s+(.+?)(?:\s+(?:is\s+)?(?:successful|completed|done)|[.!]|$)""",
+            """\b(?:to|from)\s+([A-Za-z0-9&.\s]{2,40}?)(?=\s+on\s+\d|\s+is\s|\s*\.|\s*,|\s+UPI|\s+Ref|\s+using|\s*$)""",
             RegexOption.IGNORE_CASE
         )
         val payee = payeeRegex.find(combined)?.groupValues?.get(1)?.trim() ?: ""
@@ -188,16 +317,8 @@ class UpiNotificationListenerService : NotificationListenerService() {
             else -> "Bank/UPI"
         }
 
-        // Only skip when there is NO money context at all. Anything with a
-        // currency token, an amount, or a money keyword is kept for parsing.
-        val hasMoneyContext = amount != null || combined.containsAny(
-            "₹", "rs", "inr", "credited", "debited", "paid",
-            "received", "sent", "transferred", "payment", "withdrawn"
-        )
-        if (!hasMoneyContext) return null
-
         return mapOf(
-            "amount" to (amount ?: ""),
+            "amount" to amount,
             "type" to type,
             "payee" to payee,
             "reference" to reference,

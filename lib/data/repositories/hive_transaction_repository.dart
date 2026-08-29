@@ -52,9 +52,12 @@ class HiveTransactionRepository implements TransactionRepository {
     final now = DateTime.now();
     try {
       return _transactionBox.values.firstWhere((tx) {
-        if (tx.status != 'needs_review') return false;
+        // Only a user-initiated Pay Hub intent may be confirmed by an incoming
+        // notification. Matching 'needs_review' here meant two unrelated
+        // captures of the same amount silently merged into one another.
+        if (tx.status != 'pending') return false;
         if ((tx.amount - amount).abs() > 0.01) return false;
-        
+
         final diff = now.difference(tx.timestamp).abs();
         return diff <= window;
       });
