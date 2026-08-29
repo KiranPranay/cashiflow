@@ -9,6 +9,7 @@ import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:cashi_flow/data/services/notification_service.dart';
+import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/presentation/core/router.dart';
 import 'package:cashi_flow/presentation/core/theme.dart';
 
@@ -54,6 +55,48 @@ void main() async {
     }
   }
   
+  // MIGRATION: balances used to be a running total stored on the account and
+  // patched by hand; they are now derived from the ledger (domain/balance.dart).
+  //
+  // The opening balance is BACK-SOLVED rather than copied: the stored total
+  // already had some transactions folded into it, so copying it would count
+  // those twice. Solving `opening = stored - sum(ledger)` means the first
+  // derived balance equals the figure the user last saw, and every figure after
+  // it re-flows from the ledger. Where the old total was itself wrong — it
+  // never counted notification captures — the statement view now shows the
+  // drift against the bank's own stated balance and offers to reconcile it.
+  if (!(prefs.getBool('opening_balance_backsolved') ?? false)) {
+    try {
+      final accountBox = Hive.box<AccountModel>('accounts');
+      final txBox = Hive.box<TransactionModel>('transactions_v2');
+      final transactions = txBox.values.toList();
+
+      DateTime? earliest;
+      for (final tx in transactions) {
+        if (earliest == null || tx.timestamp.isBefore(earliest)) earliest = tx.timestamp;
+      }
+      final anchor = earliest?.subtract(const Duration(seconds: 1));
+
+      for (final account in accountBox.values.toList()) {
+        var applied = 0.0;
+        for (final tx in transactions) {
+          applied += signedAmountFor(tx, account.id);
+        }
+        await accountBox.put(
+          account.id,
+          account.copyWith(
+            // ignore: deprecated_member_use_from_same_package
+            openingBalance: account.balance - applied,
+            openingBalanceDate: anchor,
+          ),
+        );
+      }
+    } catch (e) {
+      print('Opening balance migration failed: $e');
+    }
+    await prefs.setBool('opening_balance_backsolved', true);
+  }
+
   runApp(
     const ProviderScope(
       child: CashiFlowApp(),

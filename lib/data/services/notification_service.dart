@@ -267,11 +267,12 @@ class NotificationService {
     final reference = ai?.reference ?? c.local.reference;
     final merchant = (ai?.merchant ?? c.local.merchant).trim();
 
-    // A payment between the user's own accounts is a Transfer: recording it as
-    // both an Income and an Expense double-counted the user's cash flow.
-    final type = ai?.selfTransfer == true
-        ? 'Transfer'
-        : (ai?.direction ?? c.local.type);
+    // A payment between the user's own accounts must keep its real direction —
+    // "Received Rs.500 ... from <your own name>" is money IN — or the account
+    // balance cannot be derived. The self-transfer flag is what keeps it out of
+    // the income and expense totals, where it would double-count.
+    final type = ai?.direction ?? c.local.type;
+    final isSelfTransfer = ai?.selfTransfer == true;
 
     // ── Dedupe ──
     if (await _isDuplicate(
@@ -300,16 +301,11 @@ class NotificationService {
         accountId: account?.id ?? pending.accountId,
         categoryId: category?.id ?? pending.categoryId,
         referenceNumber: reference ?? pending.referenceNumber,
+        isSelfTransfer: isSelfTransfer,
       );
+      // Confirming the intent is enough: the balance is derived from the
+      // ledger, and 'pending' rows are excluded until they reach this point.
       await _repo.updateTransaction(confirmed);
-
-      final acc = await _accountRepo.getAccountById(confirmed.accountId);
-      if (acc != null && confirmed.type != 'Transfer') {
-        final newBal = confirmed.type == 'Expense'
-            ? acc.balance - confirmed.amount
-            : acc.balance + confirmed.amount;
-        await _accountRepo.updateAccount(acc.copyWith(balance: newBal));
-      }
       return true;
     }
 
@@ -335,6 +331,7 @@ class NotificationService {
       description: ai?.reason.isNotEmpty == true ? ai!.reason : null,
       status: fullyResolved ? 'success' : 'needs_review',
       rawNotificationText: '$rawTitle : $rawText',
+      isSelfTransfer: isSelfTransfer,
     );
 
     try {

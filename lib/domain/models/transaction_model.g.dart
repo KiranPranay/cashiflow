@@ -29,13 +29,14 @@ class TransactionModelAdapter extends TypeAdapter<TransactionModel> {
       description: fields[7] as String?,
       status: fields[8] as String,
       rawNotificationText: fields[9] as String?,
+      isSelfTransfer: fields[12] == null ? false : fields[12] as bool,
     );
   }
 
   @override
   void write(BinaryWriter writer, TransactionModel obj) {
     writer
-      ..writeByte(12)
+      ..writeByte(13)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -59,7 +60,9 @@ class TransactionModelAdapter extends TypeAdapter<TransactionModel> {
       ..writeByte(10)
       ..write(obj.destinationAccountId)
       ..writeByte(11)
-      ..write(obj.referenceNumber);
+      ..write(obj.referenceNumber)
+      ..writeByte(12)
+      ..write(obj.isSelfTransfer);
   }
 
   @override

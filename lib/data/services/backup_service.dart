@@ -55,6 +55,7 @@ class BackupService {
         'description': t.description,
         'status': t.status,
         'rawNotificationText': t.rawNotificationText,
+        'isSelfTransfer': t.isSelfTransfer,
       }).toList();
 
       final accList = accBox.values.map((a) => {
@@ -62,6 +63,8 @@ class BackupService {
         'name': a.name,
         'type': a.type,
         'balance': a.balance,
+        'openingBalance': a.openingBalance,
+        'openingBalanceDate': a.openingBalanceDate?.toIso8601String(),
         'creditLimit': a.creditLimit,
         'iconName': a.iconName,
         // BUGFIX(2): emit colorHex as a raw int so it round-trips via _asInt().
@@ -184,6 +187,14 @@ class BackupService {
             // BUGFIX(2): coerce numeric fields safely (int/double/String/null)
             // so an unexpected JSON type can't throw and abort the whole import.
             balance: _asDouble(a['balance']),
+            // Older backups predate the derived-balance model and carry only
+            // the stored total; treat that as the opening balance so the
+            // restored ledger reconciles the same way it did before.
+            openingBalance: a['openingBalance'] != null
+                ? _asDouble(a['openingBalance'])
+                : _asDouble(a['balance']),
+            openingBalanceDate:
+                DateTime.tryParse(a['openingBalanceDate']?.toString() ?? ''),
             creditLimit: _asDouble(a['creditLimit']),
             iconName: a['iconName'].toString(),
             colorHex: _asInt(a['colorHex'], fallback: 0xFFAAAAAA),
@@ -210,6 +221,7 @@ class BackupService {
             description: _asStringOrNull(t['description']),
             status: t['status'].toString(),
             rawNotificationText: _asStringOrNull(t['rawNotificationText']),
+            isSelfTransfer: t['isSelfTransfer'] == true,
           )).toList();
           for (var tx in txs) {
             await txBox.put(tx.id, tx);

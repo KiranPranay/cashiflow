@@ -103,47 +103,11 @@ class _TransactionEditorDialogState extends ConsumerState<TransactionEditorDialo
       newAmount = double.tryParse(_amountCtrl.text) ?? widget.tx.amount;
     }
 
-    // 1. Rollback old balance if editing already successful one
-    if (widget.tx.status == 'success' && widget.tx.accountId.isNotEmpty) {
-      final oldAccount = await accRepo.getAccountById(widget.tx.accountId);
-      if (oldAccount != null) {
-        final reversedBal = widget.tx.type == 'Expense' 
-            ? oldAccount.balance + widget.tx.amount
-            : (widget.tx.type == 'Income' 
-                ? oldAccount.balance - widget.tx.amount
-                : oldAccount.balance + widget.tx.amount); // If transfer, source was deducted
-        await accRepo.updateAccount(oldAccount.copyWith(balance: reversedBal));
-      }
-      
-      if (widget.tx.type == 'Transfer' && widget.tx.destinationAccountId != null) {
-          final oldDest = await accRepo.getAccountById(widget.tx.destinationAccountId!);
-          if (oldDest != null) {
-             final reversedDestBal = oldDest.balance - widget.tx.amount; // Transfer gave credit
-             await accRepo.updateAccount(oldDest.copyWith(balance: reversedDestBal));
-          }
-      }
-    }
+    // Balances are derived from the ledger, so an edit needs no reverse-then-
+    // reapply dance: writing the new row is the whole operation and every
+    // affected balance re-flows from it.
 
-    // 2. Adjust New Account Balance with new amount
-    final account = await accRepo.getAccountById(_accountId!);
-    if (account != null) {
-      final newBal = _type == 'Expense' 
-        ? account.balance - newAmount 
-        : (_type == 'Income' 
-           ? account.balance + newAmount
-           : account.balance - newAmount); // For transfer, source is deducted
-      await accRepo.updateAccount(account.copyWith(balance: newBal));
-    }
-    
-    if (_type == 'Transfer' && _destinationAccountId != null) {
-      final destAccount = await accRepo.getAccountById(_destinationAccountId!);
-      if (destAccount != null) {
-         final newDestBal = destAccount.balance + newAmount;
-         await accRepo.updateAccount(destAccount.copyWith(balance: newDestBal));
-      }
-    }
-    
-    // 3. Update Transaction Record
+    // Update Transaction Record
     final updatedTx = widget.tx.copyWith(
       title: _titleCtrl.text,
       amount: newAmount,
@@ -162,27 +126,8 @@ class _TransactionEditorDialogState extends ConsumerState<TransactionEditorDialo
 
   void _discard() async {
     final repo = ref.read(transactionRepositoryProvider);
-    final accRepo = ref.read(accountRepositoryProvider);
 
-    if (widget.tx.status == 'success' && widget.tx.accountId.isNotEmpty) {
-      final account = await accRepo.getAccountById(widget.tx.accountId);
-      if (account != null) {
-        final reversedBal = widget.tx.type == 'Expense'
-            ? account.balance + widget.tx.amount
-            : (widget.tx.type == 'Income' 
-                ? account.balance - widget.tx.amount
-                : account.balance + widget.tx.amount);
-        await accRepo.updateAccount(account.copyWith(balance: reversedBal));
-      }
-      if (widget.tx.type == 'Transfer' && widget.tx.destinationAccountId != null) {
-          final oldDest = await accRepo.getAccountById(widget.tx.destinationAccountId!);
-          if (oldDest != null) {
-             final reversedDestBal = oldDest.balance - widget.tx.amount;
-             await accRepo.updateAccount(oldDest.copyWith(balance: reversedDestBal));
-          }
-      }
-    }
-
+    // Removing the row removes its effect on every balance it touched.
     await repo.deleteTransaction(widget.tx.id);
     
     if (mounted) {

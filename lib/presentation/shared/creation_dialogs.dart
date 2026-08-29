@@ -38,6 +38,10 @@ Future<void> showAddAccountDialog(BuildContext context, WidgetRef ref) async {
                 name: nameCtrl.text,
                 type: type,
                 balance: type == 'Credit' ? -bal.abs() : bal,
+                // What the user typed is the balance before any transaction is
+                // applied; every figure shown is derived from it.
+                openingBalance: type == 'Credit' ? -bal.abs() : bal,
+                openingBalanceDate: DateTime.now(),
                 creditLimit: type == 'Credit' ? bal * 2 : 0,
                 iconName: 'account_balance',
               ));

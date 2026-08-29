@@ -114,24 +114,9 @@ class _AddTransactionScreenState extends ConsumerState<AddTransactionScreen> {
       final repo = ref.read(transactionRepositoryProvider);
       await repo.addTransaction(tx);
 
-      // Only adjust Account balance natively if NOT pending
-      if (!isPending) {
-        final accountRepo = ref.read(accountRepositoryProvider);
-        final account = await accountRepo.getAccountById(_accountId!);
-        if (account != null) {
-          final double newBal = _type == 'Expense' 
-            ? account.balance - amt 
-            : (_type == 'Income' ? account.balance + amt : account.balance - amt);
-          await accountRepo.updateAccount(account.copyWith(balance: newBal));
-        }
-
-        if (_type == 'Transfer' && _destinationAccountId != null) {
-          final destAccount = await accountRepo.getAccountById(_destinationAccountId!);
-          if (destAccount != null) {
-            await accountRepo.updateAccount(destAccount.copyWith(balance: destAccount.balance + amt));
-          }
-        }
-      }
+      // Account balances are derived from the ledger (see domain/balance.dart),
+      // so saving the transaction is all that is needed — a pending entry is
+      // simply not counted until it is confirmed.
 
       HapticFeedback.heavyImpact();
       

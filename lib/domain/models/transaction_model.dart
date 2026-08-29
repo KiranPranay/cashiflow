@@ -40,6 +40,13 @@ class TransactionModel extends HiveObject {
   @HiveField(11)
   final String? referenceNumber; // e.g. UTR, UPI Ref, receipt number
 
+  /// A payment between the user's own accounts, captured from only one side
+  /// (e.g. "Received Rs.500 ... from <your own name>"). [type] still carries
+  /// the real direction so balances stay correct; this flag keeps it out of
+  /// the income and expense totals, where it would double-count.
+  @HiveField(12, defaultValue: false)
+  final bool isSelfTransfer;
+
   TransactionModel({
     required this.id,
     required this.amount,
@@ -53,6 +60,7 @@ class TransactionModel extends HiveObject {
     this.description,
     this.status = 'success',
     this.rawNotificationText,
+    this.isSelfTransfer = false,
   });
 
   TransactionModel copyWith({
@@ -68,6 +76,7 @@ class TransactionModel extends HiveObject {
     String? description,
     String? status,
     String? rawNotificationText,
+    bool? isSelfTransfer,
   }) {
     return TransactionModel(
       id: id ?? this.id,
@@ -82,6 +91,7 @@ class TransactionModel extends HiveObject {
       description: description ?? this.description,
       status: status ?? this.status,
       rawNotificationText: rawNotificationText ?? this.rawNotificationText,
+      isSelfTransfer: isSelfTransfer ?? this.isSelfTransfer,
     );
   }
 }
