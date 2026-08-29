@@ -22,6 +22,11 @@ class UserSettingsModel extends HiveObject {
   @HiveField(5)
   final String? geminiApiKey;
 
+  /// Name on the user's bank accounts. Used to recognise UPI payments the user
+  /// made to themselves, which are Transfers rather than income.
+  @HiveField(6)
+  final String? accountHolderName;
+
   UserSettingsModel({
     this.id = 'settings',
     this.expectedIncomes = const {'Salary': 0.0},
@@ -29,6 +34,7 @@ class UserSettingsModel extends HiveObject {
     this.onboardingCompleted = false,
     this.lastNotificationCleanup,
     this.geminiApiKey,
+    this.accountHolderName,
   });
 
   UserSettingsModel copyWith({
@@ -37,6 +43,7 @@ class UserSettingsModel extends HiveObject {
     bool? onboardingCompleted,
     DateTime? lastNotificationCleanup,
     String? geminiApiKey,
+    String? accountHolderName,
   }) {
     return UserSettingsModel(
       id: this.id,
@@ -45,6 +52,7 @@ class UserSettingsModel extends HiveObject {
       onboardingCompleted: onboardingCompleted ?? this.onboardingCompleted,
       lastNotificationCleanup: lastNotificationCleanup ?? this.lastNotificationCleanup,
       geminiApiKey: geminiApiKey ?? this.geminiApiKey,
+      accountHolderName: accountHolderName ?? this.accountHolderName,
     );
   }
 }

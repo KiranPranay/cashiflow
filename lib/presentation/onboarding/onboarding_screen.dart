@@ -8,6 +8,64 @@ import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
 
+/// One editable income source. The controllers live for as long as the row is
+/// on screen, so whatever the user has typed is still readable when they press
+/// "Let's Go" — previously a value typed into the form was thrown away unless
+/// the user also remembered to tap a separate "+" button.
+class _IncomeRow {
+  final TextEditingController name;
+  final TextEditingController amount;
+
+  _IncomeRow({String name = '', String amount = ''})
+      : name = TextEditingController(text: name),
+        amount = TextEditingController(text: amount);
+
+  bool get isFilled => name.text.trim().isNotEmpty;
+  double get value => double.tryParse(amount.text.trim()) ?? 0.0;
+
+  void dispose() {
+    name.dispose();
+    amount.dispose();
+  }
+}
+
+/// One editable account. Same rationale as [_IncomeRow].
+class _AccountRow {
+  final String id;
+  final TextEditingController name;
+  final TextEditingController balance;
+  final TextEditingController creditLimit;
+  String type;
+
+  _AccountRow({required this.id})
+      : type = 'Bank',
+        name = TextEditingController(),
+        balance = TextEditingController(),
+        creditLimit = TextEditingController();
+
+  bool get isFilled => name.text.trim().isNotEmpty;
+
+  AccountModel toModel() {
+    final bal = double.tryParse(balance.text.trim()) ?? 0.0;
+    final limit = double.tryParse(creditLimit.text.trim()) ?? 0.0;
+    return AccountModel(
+      id: id,
+      name: name.text.trim(),
+      type: type,
+      // Credit used is carried as a negative balance.
+      balance: type == 'Credit' ? -bal.abs() : bal,
+      creditLimit: limit,
+      iconName: type == 'Credit' ? 'credit_card' : 'account_balance',
+    );
+  }
+
+  void dispose() {
+    name.dispose();
+    balance.dispose();
+    creditLimit.dispose();
+  }
+}
+
 class OnboardingScreen extends ConsumerStatefulWidget {
   const OnboardingScreen({super.key});
 
@@ -18,15 +76,32 @@ class OnboardingScreen extends ConsumerStatefulWidget {
 class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   final PageController _pageController = PageController();
   int _currentPage = 0;
-
-  // State
-  final Map<String, double> _incomes = {'Primary Salary': 0.0};
-  final List<AccountModel> _accounts = [];
   bool _isLoading = false;
+
+  final TextEditingController _holderNameCtrl = TextEditingController();
+  final List<_IncomeRow> _incomes = [_IncomeRow(name: 'Primary Salary')];
+  late final List<_AccountRow> _accounts = [_newAccountRow()];
+
+  _AccountRow _newAccountRow() =>
+      _AccountRow(id: 'acc_${DateTime.now().microsecondsSinceEpoch}');
+
+  @override
+  void dispose() {
+    _pageController.dispose();
+    _holderNameCtrl.dispose();
+    for (final r in _incomes) {
+      r.dispose();
+    }
+    for (final r in _accounts) {
+      r.dispose();
+    }
+    super.dispose();
+  }
 
   void _nextPage() {
     if (_currentPage < 2) {
-      _pageController.nextPage(duration: const Duration(milliseconds: 300), curve: Curves.easeInOut);
+      _pageController.nextPage(
+          duration: const Duration(milliseconds: 300), curve: Curves.easeInOut);
     } else {
       _finishOnboarding();
     }
@@ -35,178 +110,206 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   Future<void> _finishOnboarding() async {
     setState(() => _isLoading = true);
 
-    final String baseAccountId = _accounts.isNotEmpty ? _accounts.first.id : 'default';
+    // Read straight off the live controllers, so anything visible on screen is
+    // saved whether or not the user tapped an "add" button.
+    final accounts = [
+      for (final row in _accounts)
+        if (row.isFilled) row.toModel()
+    ];
+    final incomes = <String, double>{
+      for (final row in _incomes)
+        if (row.isFilled) row.name.text.trim(): row.value
+    };
 
-    // 1. Save Settings
-    final settingsRepo = ref.read(userSettingsRepositoryProvider);
-    await settingsRepo.saveSettings(UserSettingsModel(
-      expectedIncomes: _incomes,
-      baseBankAccountId: baseAccountId,
-      onboardingCompleted: true,
-    ));
-
-    // 2. Save Accounts
+    // 1. Accounts first, so the id stored on settings always resolves.
     final accountRepo = ref.read(accountRepositoryProvider);
-    for (final acc in _accounts) {
+    for (final acc in accounts) {
       await accountRepo.addAccount(acc);
     }
 
-    // 3. Generate Default Categories
+    // 2. Default categories — only seed ones that don't already exist, so a
+    //    re-run of onboarding never overwrites a category the user has edited.
     final catRepo = ref.read(categoryRepositoryProvider);
-    final defaults = [
-      CategoryModel(id: 'cat_1', name: 'Food & Dining', type: 'Expense', iconName: 'restaurant', colorHex: 0xFFFF5252),
-      CategoryModel(id: 'cat_2', name: 'Shopping', type: 'Expense', iconName: 'shopping_bag', colorHex: 0xFF448AFF),
-      CategoryModel(id: 'cat_3', name: 'Transport', type: 'Expense', iconName: 'directions_car', colorHex: 0xFFFFB300),
-      CategoryModel(id: 'cat_4', name: 'Bills & Utilities', type: 'Expense', iconName: 'bolt', colorHex: 0xFF00B0FF),
-      CategoryModel(id: 'cat_5', name: 'Salary', type: 'Income', iconName: 'account_balance_wallet', colorHex: 0xFF00E676),
+    final existingCategories = await catRepo.watchCategories().first;
+    final existingIds = existingCategories.map((c) => c.id).toSet();
+    const defaults = [
+      ('cat_1', 'Food & Dining', 'Expense', 'restaurant', 0xFFFF5252),
+      ('cat_2', 'Shopping', 'Expense', 'shopping_bag', 0xFF448AFF),
+      ('cat_3', 'Transport', 'Expense', 'directions_car', 0xFFFFB300),
+      ('cat_4', 'Bills & Utilities', 'Expense', 'bolt', 0xFF00B0FF),
+      ('cat_5', 'Salary', 'Income', 'account_balance_wallet', 0xFF00E676),
     ];
-    for (final cat in defaults) {
-      await catRepo.addCategory(cat);
+    for (final (id, name, type, icon, color) in defaults) {
+      if (existingIds.contains(id)) continue;
+      await catRepo.addCategory(CategoryModel(
+          id: id, name: name, type: type, iconName: icon, colorHex: color));
     }
 
-    if (mounted) {
-      context.go('/');
-    }
+    // 3. Settings last, merged onto whatever is already stored so an existing
+    //    API key or cleanup timestamp survives.
+    final settingsRepo = ref.read(userSettingsRepositoryProvider);
+    final existing = await settingsRepo.getSettings();
+    final holder = _holderNameCtrl.text.trim();
+    await settingsRepo.saveSettings(
+      (existing ?? UserSettingsModel()).copyWith(
+        expectedIncomes: incomes,
+        // Null rather than a dangling 'default' id when no account was added.
+        baseBankAccountId: accounts.isNotEmpty ? accounts.first.id : null,
+        accountHolderName: holder.isNotEmpty ? holder : null,
+        onboardingCompleted: true,
+      ),
+    );
+
+    if (mounted) context.go('/');
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: SafeArea(
-        child: _isLoading 
-        ? const Center(child: CircularProgressIndicator())
-        : Column(
-          children: [
-            Expanded(
-              child: PageView(
-                controller: _pageController,
-                physics: const NeverScrollableScrollPhysics(),
-                onPageChanged: (i) => setState(() => _currentPage = i),
+        child: _isLoading
+            ? const Center(child: CircularProgressIndicator())
+            : Column(
                 children: [
-                  _IncomeStep(
-                    incomes: _incomes,
-                    onUpdate: (map) => setState((){}),
+                  Expanded(
+                    child: PageView(
+                      controller: _pageController,
+                      physics: const NeverScrollableScrollPhysics(),
+                      onPageChanged: (i) => setState(() => _currentPage = i),
+                      children: [
+                        _IncomeStep(
+                          holderName: _holderNameCtrl,
+                          rows: _incomes,
+                          onAdd: () => setState(() => _incomes.add(_IncomeRow())),
+                          onRemove: (row) => setState(() {
+                            _incomes.remove(row);
+                            row.dispose();
+                          }),
+                        ),
+                        _BankStep(
+                          rows: _accounts,
+                          onAdd: () => setState(() => _accounts.add(_newAccountRow())),
+                          onRemove: (row) => setState(() {
+                            _accounts.remove(row);
+                            row.dispose();
+                          }),
+                          onTypeChanged: (row, t) => setState(() => row.type = t),
+                        ),
+                        const _FinishStep(),
+                      ],
+                    ),
                   ),
-                  _BankStep(
-                    accounts: _accounts,
-                    onUpdate: () => setState((){}),
+                  Padding(
+                    padding: const EdgeInsets.all(24.0),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        if (_currentPage > 0)
+                          TextButton(
+                            onPressed: () => _pageController.previousPage(
+                                duration: const Duration(milliseconds: 300),
+                                curve: Curves.easeInOut),
+                            child: const Text('Back'),
+                          )
+                        else
+                          const SizedBox.shrink(),
+                        FilledButton(
+                          onPressed: _nextPage,
+                          child: Text(_currentPage == 2 ? 'Let\'s Go' : 'Next'),
+                        ),
+                      ],
+                    ),
                   ),
-                  _FinishStep(),
                 ],
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(24.0),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  if (_currentPage > 0)
-                    TextButton(
-                      onPressed: () => _pageController.previousPage(duration: const Duration(milliseconds: 300), curve: Curves.easeInOut),
-                      child: const Text('Back'),
-                    )
-                  else
-                    const SizedBox.shrink(),
-                  
-                  FilledButton(
-                    onPressed: _nextPage,
-                    child: Text(_currentPage == 2 ? 'Let\'s Go' : 'Next'),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
 }
 
 // ----------------------------------------------------------------------
-// Step 1: Incomes
+// Step 1: Who you are + expected incomes
 // ----------------------------------------------------------------------
-class _IncomeStep extends StatefulWidget {
-  final Map<String, double> incomes;
-  final Function(Map<String, double>) onUpdate;
+class _IncomeStep extends StatelessWidget {
+  final TextEditingController holderName;
+  final List<_IncomeRow> rows;
+  final VoidCallback onAdd;
+  final void Function(_IncomeRow) onRemove;
 
-  const _IncomeStep({required this.incomes, required this.onUpdate});
-
-  @override
-  State<_IncomeStep> createState() => _IncomeStepState();
-}
-
-class _IncomeStepState extends State<_IncomeStep> {
-  final TextEditingController _nameCtrl = TextEditingController();
-  final TextEditingController _amtCtrl = TextEditingController();
-
-  void _addIncome() {
-    if (_nameCtrl.text.isNotEmpty && _amtCtrl.text.isNotEmpty) {
-      final amt = double.tryParse(_amtCtrl.text) ?? 0.0;
-      widget.incomes[_nameCtrl.text] = amt;
-      _nameCtrl.clear();
-      _amtCtrl.clear();
-      widget.onUpdate(widget.incomes);
-    }
-  }
+  const _IncomeStep({
+    required this.holderName,
+    required this.rows,
+    required this.onAdd,
+    required this.onRemove,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(24.0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Center(
-            child: Image.asset(
-              'assets/logo.png',
-              height: 120,
+          Center(child: Image.asset('assets/logo.png', height: 100)),
+          const SizedBox(height: 24),
+          Text('Expected Income',
+              style: Theme.of(context)
+                  .textTheme
+                  .headlineMedium
+                  ?.copyWith(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          const Text(
+            'Declare your expected monthly income sources (Salary, Freelance, etc.) '
+            'to set baseline savings goals.',
+          ),
+          const SizedBox(height: 24),
+          TextField(
+            controller: holderName,
+            textCapitalization: TextCapitalization.words,
+            decoration: const InputDecoration(
+              labelText: 'Name on your bank accounts',
+              helperText: 'Lets us tell your own transfers apart from real income',
+              prefixIcon: Icon(Icons.person_outline),
             ),
           ),
           const SizedBox(height: 24),
-          Text('Expected Income', style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold)),
-          const SizedBox(height: 8),
-          const Text('Declare your expected monthly income sources (Salary, Freelance, etc.) to set baseline savings goals.'),
-          const SizedBox(height: 24),
-          ...widget.incomes.entries.map((e) => ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const Icon(Icons.monetization_on),
-            title: Text(e.key),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text('₹${e.value.toStringAsFixed(0)}', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                IconButton(
-                  icon: const Icon(Icons.delete, color: Colors.redAccent),
-                  onPressed: () {
-                    widget.incomes.remove(e.key);
-                    widget.onUpdate(widget.incomes);
-                  },
-                )
-              ],
+          for (final row in rows)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Row(
+                children: [
+                  Expanded(
+                    flex: 2,
+                    child: TextField(
+                      controller: row.name,
+                      decoration: const InputDecoration(labelText: 'Source Name'),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: TextField(
+                      controller: row.amount,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                          labelText: 'Amount', prefixText: '₹'),
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.remove_circle_outline,
+                        color: Colors.redAccent),
+                    onPressed: rows.length > 1 ? () => onRemove(row) : null,
+                  ),
+                ],
+              ),
             ),
-          )),
-          const Divider(),
-          Row(
-            children: [
-              Expanded(
-                flex: 2,
-                child: TextField(
-                  controller: _nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Source Name'),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                flex: 1,
-                child: TextField(
-                  controller: _amtCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Amount'),
-                ),
-              ),
-              IconButton(onPressed: _addIncome, icon: const Icon(Icons.add_circle, size: 32, color: Colors.green)),
-            ],
-          )
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: onAdd,
+              icon: const Icon(Icons.add),
+              label: const Text('Add another source'),
+            ),
+          ),
         ],
       ),
     );
@@ -216,99 +319,104 @@ class _IncomeStepState extends State<_IncomeStep> {
 // ----------------------------------------------------------------------
 // Step 2: Banks and Cards
 // ----------------------------------------------------------------------
-class _BankStep extends StatefulWidget {
-  final List<AccountModel> accounts;
-  final VoidCallback onUpdate;
+class _BankStep extends StatelessWidget {
+  final List<_AccountRow> rows;
+  final VoidCallback onAdd;
+  final void Function(_AccountRow) onRemove;
+  final void Function(_AccountRow, String) onTypeChanged;
 
-  const _BankStep({required this.accounts, required this.onUpdate});
-
-  @override
-  State<_BankStep> createState() => _BankStepState();
-}
-
-class _BankStepState extends State<_BankStep> {
-  final TextEditingController _nameCtrl = TextEditingController();
-  final TextEditingController _balCtrl = TextEditingController();
-  final TextEditingController _limitCtrl = TextEditingController();
-  String _type = 'Bank'; // Bank or Credit
-
-  void _addAccount() {
-    if (_nameCtrl.text.isNotEmpty && _balCtrl.text.isNotEmpty) {
-      final bal = double.tryParse(_balCtrl.text) ?? 0.0;
-      final limit = double.tryParse(_limitCtrl.text) ?? 0.0;
-      
-      widget.accounts.add(AccountModel(
-        id: DateTime.now().millisecondsSinceEpoch.toString(),
-        name: _nameCtrl.text,
-        type: _type,
-        balance: _type == 'Credit' ? -bal.abs() : bal, // Credit used is negative balance
-        creditLimit: limit,
-        iconName: _type == 'Credit' ? 'credit_card' : 'account_balance',
-      ));
-      
-      _nameCtrl.clear();
-      _balCtrl.clear();
-      _limitCtrl.clear();
-      widget.onUpdate();
-    }
-  }
+  const _BankStep({
+    required this.rows,
+    required this.onAdd,
+    required this.onRemove,
+    required this.onTypeChanged,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
+    return SingleChildScrollView(
       padding: const EdgeInsets.all(24.0),
-      child: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('Accounts', style: Theme.of(context).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            const Text('Add your Bank Accounts and Credit Cards with their current balances.'),
-            const SizedBox(height: 24),
-            ...widget.accounts.map((e) => ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: Icon(e.type == 'Credit' ? Icons.credit_card : Icons.account_balance),
-              title: Text(e.name),
-              subtitle: Text(e.type),
-              trailing: Text('₹${e.balance.toStringAsFixed(0)}', style: TextStyle(
-                fontWeight: FontWeight.bold, fontSize: 16,
-                color: e.balance < 0 ? Colors.redAccent : Colors.greenAccent
-              )),
-            )),
-            const Divider(),
-            DropdownButtonFormField<String>(
-              value: _type,
-              items: ['Bank', 'Credit', 'Wallet', 'Cash'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
-              onChanged: (v) => setState(() => _type = v!),
-              decoration: const InputDecoration(labelText: 'Account Type'),
-            ),
-            const SizedBox(height: 12),
-            TextField(controller: _nameCtrl, decoration: const InputDecoration(labelText: 'Account Name')),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _balCtrl,
-              keyboardType: TextInputType.number,
-              decoration: InputDecoration(labelText: _type == 'Credit' ? 'Current Outstanding Bill' : 'Current Balance'),
-            ),
-            if (_type == 'Credit') ...[
-              const SizedBox(height: 12),
-              TextField(
-                controller: _limitCtrl,
-                keyboardType: TextInputType.number,
-                decoration: const InputDecoration(labelText: 'Total Credit Limit'),
-              ),
-            ],
-            const SizedBox(height: 16),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                onPressed: _addAccount, 
-                icon: const Icon(Icons.add), 
-                label: const Text('Add Account'),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Accounts',
+              style: Theme.of(context)
+                  .textTheme
+                  .headlineMedium
+                  ?.copyWith(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          const Text(
+              'Add your Bank Accounts and Credit Cards with their current balances.'),
+          const SizedBox(height: 24),
+          for (final row in rows) ...[
+            Card(
+              margin: const EdgeInsets.only(bottom: 16),
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: DropdownButtonFormField<String>(
+                            initialValue: row.type,
+                            items: ['Bank', 'Credit', 'Wallet', 'Cash']
+                                .map((t) =>
+                                    DropdownMenuItem(value: t, child: Text(t)))
+                                .toList(),
+                            onChanged: (v) => onTypeChanged(row, v!),
+                            decoration:
+                                const InputDecoration(labelText: 'Account Type'),
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.remove_circle_outline,
+                              color: Colors.redAccent),
+                          onPressed: rows.length > 1 ? () => onRemove(row) : null,
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: row.name,
+                      textCapitalization: TextCapitalization.words,
+                      decoration:
+                          const InputDecoration(labelText: 'Account Name'),
+                    ),
+                    const SizedBox(height: 12),
+                    TextField(
+                      controller: row.balance,
+                      keyboardType: TextInputType.number,
+                      decoration: InputDecoration(
+                        prefixText: '₹',
+                        labelText: row.type == 'Credit'
+                            ? 'Current Outstanding Bill'
+                            : 'Current Balance',
+                      ),
+                    ),
+                    if (row.type == 'Credit') ...[
+                      const SizedBox(height: 12),
+                      TextField(
+                        controller: row.creditLimit,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                            prefixText: '₹', labelText: 'Total Credit Limit'),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ),
           ],
-        ),
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: onAdd,
+              icon: const Icon(Icons.add),
+              label: const Text('Add Account'),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -318,6 +426,8 @@ class _BankStepState extends State<_BankStep> {
 // Step 3: Finish
 // ----------------------------------------------------------------------
 class _FinishStep extends StatelessWidget {
+  const _FinishStep();
+
   @override
   Widget build(BuildContext context) {
     return Padding(
@@ -325,17 +435,20 @@ class _FinishStep extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Image.asset(
-            'assets/logo.png',
-            height: 120,
-          ),
+          Image.asset('assets/logo.png', height: 120),
           const SizedBox(height: 24),
-          const Icon(Icons.check_circle_outline, size: 60, color: Colors.greenAccent),
+          const Icon(Icons.check_circle_outline,
+              size: 60, color: Colors.greenAccent),
           const SizedBox(height: 24),
-          Text('All Set!', style: Theme.of(context).textTheme.headlineLarge?.copyWith(fontWeight: FontWeight.bold)),
+          Text('All Set!',
+              style: Theme.of(context)
+                  .textTheme
+                  .headlineLarge
+                  ?.copyWith(fontWeight: FontWeight.bold)),
           const SizedBox(height: 12),
           const Text(
-            'We will track your payments via notifications and flag them for your review. No more manual data entry or double scanning!',
+            'We will track your payments via notifications and flag them for your '
+            'review. No more manual data entry or double scanning!',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 16),
           ),

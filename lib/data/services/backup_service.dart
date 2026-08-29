@@ -78,10 +78,16 @@ class BackupService {
       }).toList();
 
       final setObj = setBox.get('settings');
+      // Every settings field must round-trip: dropping baseBankAccountId or
+      // accountHolderName here silently lost the accounts and identity the
+      // user entered during onboarding.
       final settingsMap = setObj != null ? {
         'onboardingCompleted': setObj.onboardingCompleted,
         'expectedIncomes': setObj.expectedIncomes,
         'geminiApiKey': setObj.geminiApiKey,
+        'baseBankAccountId': setObj.baseBankAccountId,
+        'accountHolderName': setObj.accountHolderName,
+        'lastNotificationCleanup': setObj.lastNotificationCleanup?.toIso8601String(),
       } : null;
 
       final backupData = {
@@ -146,6 +152,10 @@ class BackupService {
             onboardingCompleted: sm['onboardingCompleted'] ?? true,
             expectedIncomes: (sm['expectedIncomes'] as Map?)?.map((k, v) => MapEntry(k.toString(), (v as num).toDouble())) ?? {},
             geminiApiKey: sm['geminiApiKey'],
+            baseBankAccountId: _asStringOrNull(sm['baseBankAccountId']),
+            accountHolderName: _asStringOrNull(sm['accountHolderName']),
+            lastNotificationCleanup:
+                DateTime.tryParse(sm['lastNotificationCleanup']?.toString() ?? ''),
           ));
         }
 

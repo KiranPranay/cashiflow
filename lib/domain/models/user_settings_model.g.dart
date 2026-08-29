@@ -23,13 +23,14 @@ class UserSettingsModelAdapter extends TypeAdapter<UserSettingsModel> {
       onboardingCompleted: fields[3] as bool,
       lastNotificationCleanup: fields[4] as DateTime?,
       geminiApiKey: fields[5] as String?,
+      accountHolderName: fields[6] as String?,
     );
   }
 
   @override
   void write(BinaryWriter writer, UserSettingsModel obj) {
     writer
-      ..writeByte(6)
+      ..writeByte(7)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -41,7 +42,9 @@ class UserSettingsModelAdapter extends TypeAdapter<UserSettingsModel> {
       ..writeByte(4)
       ..write(obj.lastNotificationCleanup)
       ..writeByte(5)
-      ..write(obj.geminiApiKey);
+      ..write(obj.geminiApiKey)
+      ..writeByte(6)
+      ..write(obj.accountHolderName);
   }
 
   @override
