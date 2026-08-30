@@ -25,6 +25,8 @@ class MainActivity : FlutterActivity() {
         super.onResume()
         NotificationQueue.setAppInForeground(applicationContext, true)
         BackgroundScreener.shutdown()
+        // Idempotent, and KEEP means an existing schedule is left alone.
+        DailyBackup.schedule(applicationContext)
         // Cheap insurance: if the binding was dropped while we were away, ask
         // for it back now rather than waiting for a reboot.
         requestListenerRebind()
@@ -105,6 +107,26 @@ class MainActivity : FlutterActivity() {
                     "requestListenerRebind" -> {
                         requestListenerRebind()
                         result.success(true)
+                    }
+                    "backupStatus" -> result.success(DailyBackup.status(applicationContext))
+                    "backupNow" -> {
+                        // File copy of a few hundred KB; off the main thread all
+                        // the same, since it touches storage.
+                        Thread {
+                            val ok = DailyBackup.run(applicationContext)
+                            runOnUiThread { result.success(ok) }
+                        }.start()
+                    }
+                    "restoreBackup" -> {
+                        val day = call.argument<String>("day")
+                        if (day == null) {
+                            result.error("INVALID_ARGS", "day is required", null)
+                        } else {
+                            Thread {
+                                val ok = DailyBackup.restore(applicationContext, day)
+                                runOnUiThread { result.success(ok) }
+                            }.start()
+                        }
                     }
                     else -> result.notImplemented()
                 }

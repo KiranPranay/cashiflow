@@ -13,6 +13,7 @@ import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/data/services/background_screening.dart';
+import 'package:cashi_flow/data/services/daily_backup.dart';
 import 'package:cashi_flow/data/services/local_ai.dart';
 import 'package:cashi_flow/data/services/notification_service.dart';
 import 'package:cashi_flow/data/services/backup_service.dart';
@@ -262,6 +263,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
                 _buildSectionHeader('DATA MANAGEMENT'),
                 _buildSettingsGroup([
+                  FutureBuilder<BackupStatus>(
+                    future: DailyBackup.status(),
+                    builder: (context, snap) {
+                      final status = snap.data;
+                      final subtitle = status == null
+                          ? 'Checking...'
+                          : status.lastBackup == null
+                              ? 'Runs overnight. Nothing saved yet.'
+                              : '${status.isCurrent ? "Saved today" : "Last saved "
+                                  "${formatDay(status.lastBackup!)}"}'
+                                  ' · ${status.snapshots.length} kept';
+                      return ListTile(
+                        leading: const Icon(Icons.backup_outlined, color: Colors.teal),
+                        title: const Text('Automatic daily backup',
+                            style: TextStyle(fontWeight: FontWeight.w600)),
+                        subtitle: Text(subtitle),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => _showBackupsDialog(status),
+                      );
+                    },
+                  ),
+                  Divider(height: 1, color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.5)),
                   ListTile(
                     leading: const Icon(Icons.upload_file, color: Colors.blue),
                     title: const Text('Export Backup', style: TextStyle(fontWeight: FontWeight.w600)),
@@ -515,6 +538,100 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       },
     );
     context.go('/onboarding');
+  }
+
+  /// Shows what has been saved automatically, and offers to save or restore.
+  Future<void> _showBackupsDialog(BackupStatus? status) async {
+    var current = status ?? await DailyBackup.status();
+    if (!mounted) return;
+
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Automatic daily backup'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Once a day, while your phone is idle and charged, a copy of '
+                  'everything is saved on this phone. The last seven days are '
+                  'kept.',
+                  style: TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 12),
+                if (current.snapshots.isEmpty)
+                  const Text('Nothing saved yet.',
+                      style: TextStyle(fontSize: 12, fontStyle: FontStyle.italic))
+                else
+                  for (final snap in current.snapshots)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.history, size: 18),
+                      title: Text(snap.date == null
+                          ? snap.day
+                          : formatDay(snap.date!)),
+                      trailing: TextButton(
+                        onPressed: () => _restoreBackup(ctx, snap),
+                        child: const Text('Restore'),
+                      ),
+                    ),
+                const SizedBox(height: 8),
+                Text(
+                  'Saved in ${current.location}. This copy is removed if you '
+                  'uninstall the app — use Export Backup to keep one somewhere '
+                  'safer.',
+                  style: const TextStyle(fontSize: 11, fontStyle: FontStyle.italic),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Close')),
+            FilledButton(
+              onPressed: () async {
+                final ok = await DailyBackup.backupNow();
+                current = await DailyBackup.status();
+                setLocal(() {});
+                if (ctx.mounted) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+                    content: Text(ok ? 'Saved a copy now.' : 'Could not save a copy.'),
+                  ));
+                }
+              },
+              child: const Text('Save now'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Restoring replaces everything, so it asks first and then restarts.
+  Future<void> _restoreBackup(BuildContext dialogContext, BackupSnapshot snap) async {
+    final label = snap.date == null ? snap.day : formatDay(snap.date!);
+    final ok = await confirmDelete(
+      dialogContext,
+      title: 'Go back to $label?',
+      message: 'Everything in the app right now is replaced by the copy saved '
+          'on $label. Anything recorded since then is lost.',
+      confirmLabel: 'Restore',
+      permanent: true,
+    );
+    if (!ok) return;
+
+    final restored = await DailyBackup.restore(snap.day);
+    if (!mounted) return;
+    if (dialogContext.mounted) Navigator.pop(dialogContext);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(restored
+          ? 'Restored $label. Close and reopen the app to see it.'
+          : 'Could not restore that copy.'),
+      duration: const Duration(seconds: 6),
+    ));
   }
 
   /// Lets the user pick which on-device engine sorts their payments. Nothing

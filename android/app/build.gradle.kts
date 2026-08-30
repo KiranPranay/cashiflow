@@ -53,6 +53,9 @@ dependencies {
     // the bridge reports it unavailable rather than failing when the device or
     // the AICore build cannot serve it.
     implementation("com.google.ai.edge.aicore:aicore:0.0.1-exp01")
+
+    // Runs the daily data copy while the phone is idle, and survives reboot.
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
 }
 
 flutter {

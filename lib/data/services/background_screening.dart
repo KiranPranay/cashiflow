@@ -38,9 +38,9 @@ class ScreenedKeys {
   static const merchant = 's_merchant';
   static const categoryId = 's_categoryId';
 
-  /// '1' when a model chose the category rather than the keyword list, so the
-  /// app knows to offer it for confirmation instead of filing it silently.
-  static const categoryFromModel = 's_categoryGuessed';
+  /// '1' when the keyword list and the model independently agreed. Only then
+  /// does the app file the category without asking.
+  static const categoryAgreed = 's_categoryAgreed';
 }
 
 /// What a background pass worked out about a capture. Deliberately small: the
@@ -50,13 +50,13 @@ class ScreenedItem {
   final String? merchant;
   final String? categoryId;
 
-  /// True when [categoryId] is a model's guess rather than a keyword match.
-  final bool categoryFromModel;
+  /// True when both methods reached [categoryId] independently.
+  final bool categoryAgreed;
 
   const ScreenedItem({
     this.merchant,
     this.categoryId,
-    this.categoryFromModel = false,
+    this.categoryAgreed = false,
   });
 }
 
@@ -177,7 +177,7 @@ Future<void> screenQueuedNotifications() async {
         ScreenedKeys.marker: '1',
         ScreenedKeys.merchant: merchant,
         ScreenedKeys.categoryId: category.category?.id ?? '',
-        ScreenedKeys.categoryFromModel: category.fromModel ? '1' : '0',
+        ScreenedKeys.categoryAgreed: category.agreed ? '1' : '0',
       },
     });
     done++;
@@ -203,7 +203,7 @@ ScreenedItem? screenedItemFrom(Map<String, String> queued) {
   return ScreenedItem(
     merchant: text(ScreenedKeys.merchant),
     categoryId: text(ScreenedKeys.categoryId),
-    categoryFromModel: queued[ScreenedKeys.categoryFromModel] == '1',
+    categoryAgreed: queued[ScreenedKeys.categoryAgreed] == '1',
   );
 }
 

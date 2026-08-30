@@ -189,13 +189,12 @@ class NotificationService {
       final pre = preScreened[i];
       if (pre?.categoryId != null) {
         // A background pass already settled this one.
-        resolvedCategories[i] = CategorySuggestion(
-          categories
-              .where((c) => c.id == pre!.categoryId)
-              .cast<CategoryModel?>()
-              .firstOrNull,
-          fromModel: pre!.categoryFromModel,
-        );
+        final settled = categories
+            .where((c) => c.id == pre!.categoryId)
+            .cast<CategoryModel?>()
+            .firstOrNull;
+        resolvedCategories[i] =
+            CategorySuggestion(settled, agreed: pre!.categoryAgreed);
         continue;
       }
       final merchant = (pre?.merchant ?? survivors[i].local.merchant).trim();
@@ -298,6 +297,7 @@ class NotificationService {
         categoryId: category?.id ?? pending.categoryId,
         referenceNumber: reference ?? pending.referenceNumber,
         isSelfTransfer: isSelfTransfer,
+        categoryGuessed: suggestion.needsConfirming,
       );
       // Confirming the intent is enough: the balance is derived from the
       // ledger, and 'pending' rows are excluded until they reach this point.
@@ -309,13 +309,14 @@ class NotificationService {
     final resolvedCategory = category ?? await _getOrCreateUnknownCategory();
 
     // A capture only skips the review inbox when everything about it is known
-    // for certain: which account, which category, and who it was with. A
-    // category a model guessed does not count — measured against real
-    // merchants the keyword list was right 17 times in 19 and the best local
-    // model 12, so a guess is offered for confirmation rather than filed.
+    // for certain: which account, who it was with, and a category both the
+    // keyword list and the on-device model independently agreed on. Measured
+    // against real merchants neither method alone is good enough to file
+    // silently — keywords 17/19, the best local model 12/19 — but what both
+    // reach separately is worth trusting.
     final fullyResolved = account != null &&
         category != null &&
-        !suggestion.fromModel &&
+        suggestion.agreed &&
         merchant.isNotEmpty;
 
     final tx = TransactionModel(
@@ -331,6 +332,7 @@ class NotificationService {
       status: fullyResolved ? 'success' : 'needs_review',
       rawNotificationText: '$rawTitle : $rawText',
       isSelfTransfer: isSelfTransfer,
+      categoryGuessed: suggestion.needsConfirming,
     );
 
     try {

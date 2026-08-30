@@ -76,20 +76,40 @@ void main() {
     });
   });
 
-  group('where a category came from', () {
-    test('a keyword match is trusted, a model guess is not', () async {
+  group('trusting a category', () {
+    test('with no engine, a keyword match stands on its own', () async {
+      // It is the more accurate of the two methods, so with nothing to check it
+      // against it is still filed rather than queued.
       final known = await categoriseMerchant(
         merchant: 'Zomato Limited', categories: categories, backend: null);
       expect(known.category?.id, 'cat_1');
-      expect(known.fromModel, isFalse,
-          reason: 'keywords were right 17/19 on real merchants; trust them');
+      expect(known.agreed, isTrue);
+      expect(known.needsConfirming, isFalse);
     });
 
     test('nothing found is nothing claimed', () async {
       final none = await categoriseMerchant(
         merchant: 'Qwerty Zxcvb Ltd', categories: categories, backend: null);
       expect(none.category, isNull);
-      expect(none.fromModel, isFalse);
+      expect(none.needsConfirming, isFalse,
+          reason: 'there is nothing to confirm');
+    });
+
+    test('agreement is what makes a category filable', () {
+      final food = categories.first;
+      final agreed = CategorySuggestion(food,
+          byKeyword: food, byModel: food, agreed: true);
+      expect(agreed.needsConfirming, isFalse);
+
+      // One method only, or two that disagree: keep the answer, ask about it.
+      final oneSided = CategorySuggestion(food, byKeyword: food);
+      expect(oneSided.needsConfirming, isTrue);
+
+      final split = CategorySuggestion(food,
+          byKeyword: food, byModel: categories[1]);
+      expect(split.needsConfirming, isTrue);
+      expect(split.category?.id, food.id,
+          reason: 'keywords measured more accurate, so they win the tie-break');
     });
   });
 

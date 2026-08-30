@@ -110,15 +110,19 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     return accountsAsync.when(
       data: (accounts) {
         // Balances are derived from the ledger so this figure and the rows
-        // behind it can never disagree.
+        // behind it can never disagree. Only confirmed transactions count: a
+        // capture nobody has checked could be a duplicate or a misread amount,
+        // and the headline figure should not be the least-verified number on
+        // the screen. What is waiting is disclosed underneath instead.
         final txs = transactionsAsync.value ?? const <TransactionModel>[];
         final netWorth = totalBalance(accounts, txs);
+        final waiting = awaitingReviewTotal(txs, accounts: accounts);
 
         double currentMonthExpenses = 0;
         double currentMonthIncome = 0;
         final now = DateTime.now();
         for (final t in txs) {
-          if (!isSettled(t)) continue;
+          if (!isConfirmed(t)) continue;
           if (t.timestamp.month != now.month || t.timestamp.year != now.year) continue;
           // Self transfers move money between the user's own accounts and
           // reconciliation entries are not spending; neither is income or
@@ -177,7 +181,20 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       fontSize: 42, fontWeight: FontWeight.w800,
                       letterSpacing: -1.0,
                     )),
-                  const SizedBox(height: 48),
+                  if (waiting.abs() >= 0.01) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      '${formatMoney(waiting, signed: true)} found but not '
+                      'checked yet',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                  ] else
+                    const SizedBox(height: 48),
                   GestureDetector(
                     onTap: () => context.push('/transactions'),
                     child: const Text('See details', 

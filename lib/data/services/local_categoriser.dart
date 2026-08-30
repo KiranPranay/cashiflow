@@ -101,21 +101,37 @@ CategoryModel? matchCategoryReply(String? reply, List<CategoryModel> choices) {
   return null;
 }
 
-/// Where a category came from, because that decides how much to trust it.
+/// A category, and how much it can be trusted.
+///
+/// Both methods run on every transaction when an engine is configured, and the
+/// two are compared. That is deliberate: measured against merchants from real
+/// captures the keyword list scored 17/19 and the best local model 12/19, so
+/// neither is good enough to be the sole authority. What two independent
+/// methods agree on is far stronger evidence than either alone, and where they
+/// disagree the honest answer is to ask.
 class CategorySuggestion {
   final CategoryModel? category;
 
-  /// True when a model chose it rather than the keyword list.
-  ///
-  /// This matters. Measured against merchants from real captures, the keyword
-  /// list scored 17/19 while the best local model, even with its output
-  /// constrained to the valid options, managed 12/19 — it confidently filed a
-  /// pharmacy under Food and two different people under Bills and Food. So a
-  /// model's answer is offered as a suggestion the user confirms, never as a
-  /// decision made on their behalf.
-  final bool fromModel;
+  /// What the keyword list said, if anything.
+  final CategoryModel? byKeyword;
 
-  const CategorySuggestion(this.category, {this.fromModel = false});
+  /// What the model said, if it was consulted and answered.
+  final CategoryModel? byModel;
+
+  /// True when the two methods independently reached the same category. This is
+  /// the only case where a category is filed without asking.
+  final bool agreed;
+
+  const CategorySuggestion(
+    this.category, {
+    this.byKeyword,
+    this.byModel,
+    this.agreed = false,
+  });
+
+  /// Whether this needs a human before it can be trusted: nothing agreed, so it
+  /// is at best one method's opinion.
+  bool get needsConfirming => category != null && !agreed;
 
   static const none = CategorySuggestion(null);
 }
@@ -129,23 +145,41 @@ Future<CategorySuggestion> categoriseMerchant({
   LocalAiBackend? backend,
   Duration timeout = kForegroundTimeout,
 }) async {
-  final byKeyword = categoryFromKeywords(merchant, categories);
-  if (byKeyword != null) return CategorySuggestion(byKeyword);
-  if (backend == null || merchant.trim().isEmpty) return CategorySuggestion.none;
+  final trimmed = merchant.trim();
+  if (trimmed.isEmpty) return CategorySuggestion.none;
+
+  final byKeyword = categoryFromKeywords(trimmed, categories);
+
+  // With no engine configured the keyword list is all there is, and its answer
+  // stands on its own — it is the more accurate of the two.
+  if (backend == null) {
+    return CategorySuggestion(byKeyword, byKeyword: byKeyword, agreed: byKeyword != null);
+  }
 
   final choices = choosableCategories(categories);
-  if (choices.isEmpty) return CategorySuggestion.none;
+  if (choices.isEmpty) {
+    return CategorySuggestion(byKeyword, byKeyword: byKeyword, agreed: byKeyword != null);
+  }
 
+  // Every transaction is put to the model, including ones the keyword list has
+  // already placed, so its answer can act as a check rather than only a
+  // fallback.
   final reply = await LocalAi.generate(
     backend: backend,
-    prompt: buildCategoryPrompt(merchant, choices),
+    prompt: buildCategoryPrompt(trimmed, choices),
     maxTokens: 8,
     timeout: timeout,
     // Constrained to the labels themselves, so the answer needs no parsing.
     choices: [...choices.map((c) => c.name), kNoCategoryChoice],
   );
-  final chosen = matchCategoryReply(reply, choices);
-  return chosen == null
-      ? CategorySuggestion.none
-      : CategorySuggestion(chosen, fromModel: true);
+  final byModel = matchCategoryReply(reply, choices);
+
+  // Agreement: file it. One-sided or contradictory: keep the more accurate
+  // answer but mark it for confirmation.
+  if (byKeyword != null && byModel != null && byKeyword.id == byModel.id) {
+    return CategorySuggestion(byKeyword,
+        byKeyword: byKeyword, byModel: byModel, agreed: true);
+  }
+  return CategorySuggestion(byKeyword ?? byModel,
+      byKeyword: byKeyword, byModel: byModel, agreed: false);
 }

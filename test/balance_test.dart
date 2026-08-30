@@ -76,15 +76,55 @@ void main() {
           0);
     });
 
-    test('a captured transaction awaiting review still moves the balance', () {
-      // The money has left the account whether or not the user has categorised
-      // it yet; excluding it would make every balance wrong until the inbox
-      // was cleared.
-      expect(
-          signedAmountFor(
-              tx(id: 'r', amount: 40, type: 'Expense', accountId: 'k', status: 'needs_review'),
-              'k'),
-          -40);
+    test('a capture nobody has checked does not move the balance', () {
+      // It has not been verified: it may be a duplicate, a misread amount, or
+      // something that was never a payment. Letting it move the headline figure
+      // would build the number the user trusts most on the least-checked data.
+      final unchecked =
+          tx(id: 'r', amount: 40, type: 'Expense', accountId: 'k', status: 'needs_review');
+      expect(signedAmountFor(unchecked, 'k'), 0);
+      // It is still shown, and still says what it would do once confirmed.
+      expect(isVisible(unchecked), isTrue);
+      expect(provisionalAmountFor(unchecked, 'k'), -40);
+    });
+
+    test('confirming a capture is what lets it count', () {
+      final unchecked =
+          tx(id: 'r', amount: 40, type: 'Expense', accountId: 'k', status: 'needs_review');
+      expect(signedAmountFor(unchecked, 'k'), 0);
+      final confirmed = unchecked.copyWith(status: 'success');
+      expect(signedAmountFor(confirmed, 'k'), -40);
+      expect(provisionalAmountFor(confirmed, 'k'), 0);
+    });
+  });
+
+  group('what is waiting to be checked', () {
+    test('totals the unchecked captures so the gap can be shown', () {
+      final account = acc('k', opening: 1000);
+      final txs = [
+        tx(id: '1', amount: 200, type: 'Expense', accountId: 'k', status: 'success'),
+        tx(id: '2', amount: 50, type: 'Expense', accountId: 'k', status: 'needs_review'),
+        tx(id: '3', amount: 30, type: 'Income', accountId: 'k', status: 'needs_review'),
+      ];
+      expect(currentBalanceOf(account, txs), 800);
+      expect(awaitingReviewTotal(txs, accountId: 'k'), -20);
+    });
+
+    test('ignores pending and cancelled, which are not captures at all', () {
+      final txs = [
+        tx(id: 'p', amount: 99, type: 'Expense', accountId: 'k', status: 'pending'),
+        tx(id: 'c', amount: 99, type: 'Expense', accountId: 'k', status: 'cancelled'),
+      ];
+      expect(awaitingReviewTotal(txs, accountId: 'k'), 0);
+    });
+
+    test('sums across every account when asked for the whole picture', () {
+      final accounts = [acc('k'), acc('a')];
+      final txs = [
+        tx(id: '1', amount: 60, type: 'Expense', accountId: 'k', status: 'needs_review'),
+        tx(id: '2', amount: 25, type: 'Expense', accountId: 'a', status: 'needs_review'),
+      ];
+      expect(awaitingReviewTotal(txs, accounts: accounts), -85);
     });
   });
 

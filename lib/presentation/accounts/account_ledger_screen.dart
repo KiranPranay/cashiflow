@@ -476,7 +476,9 @@ class _EntryTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final tx = entry.tx;
-    final incoming = entry.delta >= 0;
+    final counted = entry.countsTowardBalance;
+    final shownDelta = counted ? entry.delta : entry.provisionalAmount;
+    final incoming = shownDelta >= 0;
     final isFix = tx.type == kAdjustmentType;
     final unreviewed = tx.status == 'needs_review';
 
@@ -518,6 +520,10 @@ class _EntryTile extends StatelessWidget {
                         const SizedBox(width: 6),
                         _Chip(label: 'Check this', color: scheme.error),
                       ],
+                      if (tx.categoryGuessed) ...[
+                        const SizedBox(width: 6),
+                        _Chip(label: 'Category guessed', color: scheme.tertiary),
+                      ],
                     ],
                   ),
                   // The bank told us its balance in this message and it does not
@@ -540,17 +546,22 @@ class _EntryTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 Text(
-                  formatMoney(entry.delta, signed: true),
+                  formatMoney(shownDelta, signed: true),
                   style: TextStyle(
                     fontWeight: FontWeight.w700,
                     fontSize: 14,
-                    color: incoming ? scheme.primary : scheme.error,
+                    color: counted
+                        ? (incoming ? scheme.primary : scheme.error)
+                        : scheme.onSurface.withValues(alpha: 0.5),
                   ),
                 ),
                 const SizedBox(height: 2),
                 Text(
-                  formatMoney(entry.balanceAfter),
-                  style: TextStyle(fontSize: 11, color: scheme.onSurface.withValues(alpha: 0.55)),
+                  counted ? formatMoney(entry.balanceAfter) : 'not counted yet',
+                  style: TextStyle(
+                      fontSize: 11,
+                      fontStyle: counted ? FontStyle.normal : FontStyle.italic,
+                      color: scheme.onSurface.withValues(alpha: 0.55)),
                 ),
               ],
             ),

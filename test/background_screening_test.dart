@@ -13,23 +13,23 @@ void main() {
       ScreenedKeys.marker: '1',
       ScreenedKeys.merchant: 'Zomato Limited',
       ScreenedKeys.categoryId: 'cat_1',
-      ScreenedKeys.categoryFromModel: '0',
+      ScreenedKeys.categoryAgreed: '1',
     })!;
     expect(screened.merchant, 'Zomato Limited');
     expect(screened.categoryId, 'cat_1');
-    expect(screened.categoryFromModel, isFalse);
+    expect(screened.categoryAgreed, isTrue);
   });
 
-  test('carries whether a model guessed the category', () {
-    // The app files a keyword match straight away but sends a model's guess to
+  test('carries whether the two methods agreed', () {
+    // The app files an agreed category straight away and sends anything else to
     // the review inbox, so this flag has to survive the queue.
-    final guessed = screenedItemFrom({
+    final unsure = screenedItemFrom({
       ScreenedKeys.marker: '1',
       ScreenedKeys.merchant: 'Apollo Pharmacy',
       ScreenedKeys.categoryId: 'cat_1',
-      ScreenedKeys.categoryFromModel: '1',
+      ScreenedKeys.categoryAgreed: '0',
     })!;
-    expect(guessed.categoryFromModel, isTrue);
+    expect(unsure.categoryAgreed, isFalse);
   });
 
   test('an unmarked item is not treated as screened', () {

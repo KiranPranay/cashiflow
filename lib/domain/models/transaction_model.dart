@@ -47,6 +47,13 @@ class TransactionModel extends HiveObject {
   @HiveField(12, defaultValue: false)
   final bool isSelfTransfer;
 
+  /// True when the category was not settled with certainty — an on-device model
+  /// chose it, or it disagreed with the keyword list. Such a row waits in the
+  /// review inbox with the category pre-filled rather than being filed, because
+  /// a guess presented as a fact is worse than an obvious question.
+  @HiveField(13, defaultValue: false)
+  final bool categoryGuessed;
+
   TransactionModel({
     required this.id,
     required this.amount,
@@ -61,6 +68,7 @@ class TransactionModel extends HiveObject {
     this.status = 'success',
     this.rawNotificationText,
     this.isSelfTransfer = false,
+    this.categoryGuessed = false,
   });
 
   TransactionModel copyWith({
@@ -77,6 +85,7 @@ class TransactionModel extends HiveObject {
     String? status,
     String? rawNotificationText,
     bool? isSelfTransfer,
+    bool? categoryGuessed,
   }) {
     return TransactionModel(
       id: id ?? this.id,
@@ -92,6 +101,7 @@ class TransactionModel extends HiveObject {
       status: status ?? this.status,
       rawNotificationText: rawNotificationText ?? this.rawNotificationText,
       isSelfTransfer: isSelfTransfer ?? this.isSelfTransfer,
+      categoryGuessed: categoryGuessed ?? this.categoryGuessed,
     );
   }
 }

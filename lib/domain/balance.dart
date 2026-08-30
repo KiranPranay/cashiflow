@@ -26,15 +26,28 @@ const String kAdjustmentType = 'Adjustment';
 /// balance adjustment — and it reads clearly in a transaction list.
 const String kAdjustmentTitle = 'Balance adjustment';
 
-/// Statuses whose money has actually moved. 'pending' is a Pay Hub intent that
-/// has not been confirmed yet, and 'cancelled' never happened; neither counts.
-bool isSettled(TransactionModel tx) =>
-    tx.status == 'success' || tx.status == 'needs_review';
+/// Whether [tx] counts toward a balance.
+///
+/// Only a confirmed transaction does. A capture still awaiting review is real
+/// money in all likelihood, but it has not been checked by anyone: it may be a
+/// duplicate, a misread amount, or something that was never a payment. Letting
+/// it move the headline balance means the figure the user trusts most is the
+/// one built on the least-verified data, so it is shown separately instead —
+/// see [awaitingReviewTotal].
+bool isConfirmed(TransactionModel tx) => tx.status == 'success';
+
+/// A capture the app has recorded but nobody has checked yet. Shown on the
+/// statement, deliberately not counted.
+bool isAwaitingReview(TransactionModel tx) => tx.status == 'needs_review';
+
+/// Whether [tx] belongs on a statement at all. 'pending' is a Pay Hub intent
+/// that has not been confirmed, and 'cancelled' never happened.
+bool isVisible(TransactionModel tx) => isConfirmed(tx) || isAwaitingReview(tx);
 
 /// How much [tx] moves the balance of [accountId], with sign. Returns 0 when
 /// the transaction does not touch that account.
 double signedAmountFor(TransactionModel tx, String accountId) {
-  if (!isSettled(tx)) return 0;
+  if (!isConfirmed(tx)) return 0;
 
   // Adjustments already carry their sign.
   if (tx.type == kAdjustmentType) {
@@ -56,13 +69,47 @@ double signedAmountFor(TransactionModel tx, String accountId) {
 bool touchesAccount(TransactionModel tx, String accountId) =>
     tx.accountId == accountId || tx.destinationAccountId == accountId;
 
+/// What [tx] would do to [accountId] once confirmed. Used to show an unchecked
+/// capture its amount without letting it move the balance.
+double provisionalAmountFor(TransactionModel tx, String accountId) {
+  if (!isAwaitingReview(tx)) return 0;
+  if (tx.type == kAdjustmentType) return tx.accountId == accountId ? tx.amount : 0;
+  if (tx.type == 'Transfer') {
+    if (tx.destinationAccountId == accountId) return tx.amount;
+    if (tx.accountId == accountId) return -tx.amount;
+    return 0;
+  }
+  if (tx.accountId != accountId) return 0;
+  return tx.type == 'Income' ? tx.amount : -tx.amount;
+}
+
+/// Net effect of everything still waiting to be checked, for one account or —
+/// with [accountId] null — for all of them. Lets the UI disclose the gap
+/// between the confirmed balance and what the app thinks it has seen.
+double awaitingReviewTotal(
+  Iterable<TransactionModel> all, {
+  String? accountId,
+  Iterable<AccountModel>? accounts,
+}) {
+  final ids = accountId != null
+      ? [accountId]
+      : (accounts ?? const <AccountModel>[]).map((a) => a.id).toList();
+  var total = 0.0;
+  for (final tx in all) {
+    for (final id in ids) {
+      total += provisionalAmountFor(tx, id);
+    }
+  }
+  return total;
+}
+
 /// Transactions that belong on [accountId]'s statement, oldest first — the
 /// order a bank statement uses, and the order a running balance requires.
 List<TransactionModel> ledgerFor(
   Iterable<TransactionModel> all,
   String accountId,
 ) {
-  final rows = all.where((t) => touchesAccount(t, accountId) && isSettled(t)).toList();
+  final rows = all.where((t) => touchesAccount(t, accountId) && isVisible(t)).toList();
   rows.sort((a, b) => a.timestamp.compareTo(b.timestamp));
   return rows;
 }
@@ -113,6 +160,7 @@ class LedgerEntry {
     required this.delta,
     required this.balanceAfter,
     this.statedBalance,
+    this.provisionalAmount = 0,
   });
 
   /// How far the ledger is from what the bank said at this point, or null when
@@ -122,6 +170,16 @@ class LedgerEntry {
 
   /// True when the bank's own figure disagrees with the running balance.
   bool get disagreesWithBank => (drift?.abs() ?? 0) > 0.01;
+
+  /// False for a capture nobody has checked yet: it is listed, with its amount,
+  /// but [balanceAfter] is unchanged by it.
+  bool get countsTowardBalance => isConfirmed(tx);
+
+  /// What this row will do to the balance once confirmed.
+  double get provisionalDelta => provisionalAmount;
+
+  /// Set for an unchecked capture; zero once confirmed.
+  final double provisionalAmount;
 }
 
 /// Builds the running-balance statement for [account], oldest first.
@@ -140,6 +198,7 @@ List<LedgerEntry> buildLedger(
           tx: tx,
           delta: delta,
           balanceAfter: running,
+          provisionalAmount: provisionalAmountFor(tx, account.id),
           // Only trust the bank's figure when the message unambiguously
           // describes this account. A transfer's notification may state the
           // balance of either leg ("Rs 200 added to Amazon Pay Wallet.
