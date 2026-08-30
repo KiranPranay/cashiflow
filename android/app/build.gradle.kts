@@ -24,7 +24,11 @@ android {
         applicationId = "com.weberq.cashiflow"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        // Tara Core's client SDK needs 26. AICore wants 31, but that is a
+        // runtime-optional backend, so it is allowed through by
+        // tools:overrideLibrary in the manifest and gated on API level in
+        // LocalAiBridge rather than costing every user below 31 the install.
+        minSdk = 26
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
@@ -37,6 +41,18 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+}
+
+dependencies {
+    // On-device inference through Tara Core, over its AIDL contract. Binding needs
+    // dev.taracore.permission.BIND_INFERENCE, declared in our manifest; the SDK's
+    // own manifest supplies the <queries> entry for package visibility.
+    implementation("dev.taracore:client-sdk:1.0.0")
+
+    // Google's on-device Gemini Nano, via AICore. Experimental and Pixel-only;
+    // the bridge reports it unavailable rather than failing when the device or
+    // the AICore build cannot serve it.
+    implementation("com.google.ai.edge.aicore:aicore:0.0.1-exp01")
 }
 
 flutter {

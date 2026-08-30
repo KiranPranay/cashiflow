@@ -9,6 +9,7 @@ import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:cashi_flow/data/services/background_screening.dart';
+import 'package:cashi_flow/data/services/local_ai.dart';
 import 'package:cashi_flow/data/services/notification_service.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
@@ -174,8 +175,8 @@ class _CashiFlowAppState extends ConsumerState<CashiFlowApp>
     }
   }
 
-  /// Mirrors the accounts, categories, holder name and API key the background
-  /// isolate needs. It cannot read Hive itself — two isolates opening the same
+  /// Mirrors the accounts, categories, holder name and chosen engine the
+  /// background isolate needs. It cannot read Hive itself — two isolates opening the same
   /// box fight over its lock — so the app publishes a snapshot instead.
   Future<void> _publishBackgroundContext() async {
     try {
@@ -187,7 +188,7 @@ class _CashiFlowAppState extends ConsumerState<CashiFlowApp>
         accounts: accounts,
         categories: categories,
         accountHolderName: settings?.accountHolderName?.trim() ?? '',
-        apiKey: settings?.geminiApiKey,
+        backend: LocalAiBackend.fromId(settings?.localAiBackend),
       );
     } catch (e) {
       print('Could not publish background screening context: $e');

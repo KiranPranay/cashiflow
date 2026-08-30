@@ -118,6 +118,8 @@ object BackgroundScreener {
             channel = MethodChannel(created.dartExecutor.binaryMessenger, CHANNEL).also {
                 it.setMethodCallHandler(::handleCall)
             }
+            // Screening with the app closed still needs a model to think with.
+            LocalAiBridge.register(appContext, created.dartExecutor.binaryMessenger)
             created.dartExecutor.executeDartCallback(
                 DartExecutor.DartCallback(appContext.assets, loader.findAppBundlePath(), callback)
             )
@@ -191,6 +193,7 @@ object BackgroundScreener {
         channel = null
         ready = false
         runWhenReady = false
+        LocalAiBridge.release()
         Log.d(TAG, "Headless engine stopped.")
     }
 }

@@ -12,7 +12,8 @@ import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
-import 'package:cashi_flow/core/secrets.dart';
+import 'package:cashi_flow/data/services/background_screening.dart';
+import 'package:cashi_flow/data/services/local_ai.dart';
 import 'package:cashi_flow/data/services/notification_service.dart';
 import 'package:cashi_flow/data/services/backup_service.dart';
 import 'package:cashi_flow/presentation/shared/confirm_delete.dart';
@@ -198,19 +199,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 _buildSettingsGroup([
                   // AI Parser
                   settingsAsync.when(
-                    data: (settings) => ListTile(
-                      leading: const Icon(Icons.auto_awesome, color: Colors.purpleAccent),
-                      title: const Text('AI key', style: TextStyle(fontWeight: FontWeight.w600)),
-                      // A built-in key may already be baked in; a user key (if
-                      // set) only overrides it.
-                      subtitle: Text(settings?.geminiApiKey != null
-                          ? 'Custom key set (overrides built-in)'
-                          : isEmbeddedGeminiKeyConfigured
-                              ? 'Using built-in key'
-                              : 'Not configured'),
-                      trailing: const Icon(Icons.chevron_right),
-                      onTap: () => _showEditGeminiKeyDialog(settings),
-                    ),
+                    data: (settings) {
+                      final chosen = LocalAiBackend.fromId(settings?.localAiBackend);
+                      return ListTile(
+                        leading: const Icon(Icons.auto_awesome, color: Colors.purpleAccent),
+                        title: const Text('Sorting payments',
+                            style: TextStyle(fontWeight: FontWeight.w600)),
+                        subtitle: Text(chosen == null
+                            ? 'Built-in rules only'
+                            : '${chosen.label}, on this phone'),
+                        trailing: const Icon(Icons.chevron_right),
+                        onTap: () => _showLocalAiDialog(settings),
+                      );
+                    },
                     loading: () => const SizedBox.shrink(),
                     error: (_, __) => const SizedBox.shrink(),
                   ),
@@ -516,42 +517,86 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     context.go('/onboarding');
   }
 
-  void _showEditGeminiKeyDialog(UserSettingsModel? settings) {
+  /// Lets the user pick which on-device engine sorts their payments. Nothing
+  /// here sends anything anywhere — both options run on the phone.
+  Future<void> _showLocalAiDialog(UserSettingsModel? settings) async {
     if (settings == null) return;
-    final keyCtrl = TextEditingController(text: settings.geminiApiKey);
-    // Helper text explains that the app ships with a built-in key, so this
-    // field is optional and only overrides the built-in one.
-    final String helperText = isEmbeddedGeminiKeyConfigured
-        ? 'A built-in API key is already configured. This is optional — '
-            'set your own key only to override the built-in one.'
-        : 'Optional. Provide your own Google AI Studio key to enable AI parsing.';
-    showDialog(context: context, builder: (ctx) => AlertDialog(
-      title: const Text('Gemini API Key'),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          TextField(
-            controller: keyCtrl,
-            decoration: const InputDecoration(labelText: 'AI/Studio API Key'),
-            obscureText: true,
+    final repo = ref.read(userSettingsRepositoryProvider);
+
+    // Ask the device what it can actually run before offering it.
+    final availability = await LocalAi.probe();
+    if (!mounted) return;
+
+    var chosen = LocalAiBackend.fromId(settings.localAiBackend);
+    await showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          title: const Text('Sorting payments'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Payments are always found and checked by built-in rules on '
+                  'your phone. An on-device assistant can also guess a category '
+                  'for shops the rules do not recognise.\n\n'
+                  'Nothing is ever sent off your phone, either way.',
+                  style: TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 12),
+                RadioListTile<LocalAiBackend?>(
+                  value: null,
+                  groupValue: chosen,
+                  onChanged: (v) => setLocal(() => chosen = v),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Built-in rules only'),
+                  subtitle: const Text('Fastest, and uses no extra battery.',
+                      style: TextStyle(fontSize: 11)),
+                ),
+                for (final backend in LocalAiBackend.values)
+                  RadioListTile<LocalAiBackend?>(
+                    value: backend,
+                    groupValue: chosen,
+                    onChanged: (availability[backend]?.available ?? false)
+                        ? (v) => setLocal(() => chosen = v)
+                        : null,
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(backend.label),
+                    subtitle: Text(
+                        availability[backend]?.explanation ?? 'Checking...',
+                        style: const TextStyle(fontSize: 11)),
+                  ),
+              ],
+            ),
           ),
-          const SizedBox(height: 12),
-          Text(
-            helperText,
-            style: Theme.of(context).textTheme.bodySmall,
-          ),
-        ],
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () async {
+                await repo.saveSettings(settings.copyWith(
+                  localAiBackend: chosen?.id,
+                  clearLocalAiBackend: chosen == null,
+                ));
+                // The background isolate reads a published snapshot, so the new
+                // choice has to be pushed now — otherwise screening with the app
+                // closed keeps using the old engine until the next launch.
+                await publishBackgroundContext(
+                  accounts: await ref.read(accountRepositoryProvider).watchAccounts().first,
+                  categories:
+                      await ref.read(categoryRepositoryProvider).watchCategories().first,
+                  accountHolderName: settings.accountHolderName?.trim() ?? '',
+                  backend: chosen,
+                );
+                if (ctx.mounted) Navigator.pop(ctx);
+              },
+              child: const Text('Save'),
+            ),
+          ],
+        ),
       ),
-      actions: [
-        TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-        FilledButton(onPressed: () {
-          ref.read(userSettingsRepositoryProvider).saveSettings(
-            settings.copyWith(geminiApiKey: keyCtrl.text.isEmpty ? null : keyCtrl.text)
-          );
-          Navigator.pop(ctx);
-        }, child: const Text('Save')),
-      ],
-    ));
+    );
   }
 }

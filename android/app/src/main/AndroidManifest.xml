@@ -1,4 +1,21 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!--
+      Lets us bind Tara Core's on-device inference service. protectionLevel is
+      "normal", so it is granted at install time and shows on our details page.
+      The <queries> entry for package visibility comes from the client SDK's own
+      manifest. Declared here rather than by the library on purpose: a permission
+      on our details page should be our choice.
+    -->
+    <uses-permission android:name="dev.taracore.permission.BIND_INFERENCE" />
+
+    <!--
+      AICore's library declares minSdk 31. It is an optional backend, so rather
+      than raising the floor for everyone we let it merge and check the API level
+      before touching any of its classes (see LocalAiBridge.aiCoreSupported).
+    -->
+    <uses-sdk tools:overrideLibrary="com.google.ai.edge.aicore" />
+
     <application
         android:label="Cashi Flow"
         android:name="${applicationName}"

@@ -9,7 +9,7 @@
 /// its lock file, and the app can be launched at any moment. Instead it writes
 /// what it worked out back onto the queued item, and the app turns those into
 /// transactions the next time it runs — which is then immediate, because the
-/// thinking is already done.
+/// slow part is already done.
 library;
 
 import 'dart:convert';
@@ -19,26 +19,34 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'package:cashi_flow/core/notification_rules.dart';
-import 'package:cashi_flow/core/secrets.dart';
-import 'package:cashi_flow/data/services/transaction_screener.dart';
+import 'package:cashi_flow/data/services/local_ai.dart';
+import 'package:cashi_flow/data/services/local_categoriser.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
-
 
 const MethodChannel backgroundChannel =
     MethodChannel('com.weberq.cashiflow/background');
 
+/// How many queued notifications to work through in one pass. On-device
+/// inference is slow enough that a long backlog is done in chunks, leaving the
+/// rest for the next trigger rather than holding the engine open for minutes.
+const int kScreenBatchSize = 20;
+
 /// Keys the background pass adds to a queued notification.
 class ScreenedKeys {
   static const marker = 's_screened';
-  static const amount = 's_amount';
-  static const direction = 's_direction';
   static const merchant = 's_merchant';
-  static const accountId = 's_accountId';
   static const categoryId = 's_categoryId';
-  static const reference = 's_reference';
-  static const selfTransfer = 's_selfTransfer';
-  static const reason = 's_reason';
+}
+
+/// What a background pass worked out about a capture. Deliberately small: the
+/// decision of whether something is a payment at all belongs to the rules, not
+/// to a model, so only the enrichment travels.
+class ScreenedItem {
+  final String? merchant;
+  final String? categoryId;
+
+  const ScreenedItem({this.merchant, this.categoryId});
 }
 
 /// The entrypoint the native side launches. Must be top-level and annotated so
@@ -55,13 +63,13 @@ void backgroundScreeningEntrypoint() {
       debugPrint('Background screening failed: $e');
     } finally {
       try {
+        await LocalAi.release();
         await backgroundChannel.invokeMethod('screeningFinished');
       } catch (_) {}
     }
     return true;
   });
 
-  // Tell the native side the isolate is listening.
   backgroundChannel.invokeMethod('backgroundReady');
 }
 
@@ -71,13 +79,13 @@ class ScreeningContext {
   final List<AccountModel> accounts;
   final List<CategoryModel> categories;
   final String accountHolderName;
-  final String? apiKey;
+  final LocalAiBackend? backend;
 
   const ScreeningContext({
     this.accounts = const [],
     this.categories = const [],
     this.accountHolderName = '',
-    this.apiKey,
+    this.backend,
   });
 
   static ScreeningContext parse(String raw) {
@@ -105,9 +113,7 @@ class ScreeningContext {
             )
         ],
         accountHolderName: (map['holder'] ?? '').toString(),
-        apiKey: (map['apiKey'] as String?)?.isNotEmpty == true
-            ? map['apiKey'] as String
-            : null,
+        backend: LocalAiBackend.fromId(map['backend'] as String?),
       );
     } catch (_) {
       return const ScreeningContext();
@@ -115,8 +121,8 @@ class ScreeningContext {
   }
 }
 
-/// Works through the queue: drops what is plainly not a payment, screens the
-/// rest with AI, and writes the verdict back onto each item.
+/// Works through the queue: drops what is plainly not a payment, and settles a
+/// category for the rest so the app has nothing slow left to do.
 Future<void> screenQueuedNotifications() async {
   final raw = await backgroundChannel.invokeMethod<List<dynamic>>('getQueue');
   if (raw == null || raw.isEmpty) return;
@@ -126,68 +132,43 @@ Future<void> screenQueuedNotifications() async {
       if (item is Map) item.map((k, v) => MapEntry(k.toString(), v?.toString() ?? ''))
   ];
 
-  // Anything a previous run already judged is left alone.
   final todo = queue.where((i) => i[ScreenedKeys.marker] != '1').toList();
   if (todo.isEmpty) return;
 
   final context = ScreeningContext.parse(
       await backgroundChannel.invokeMethod<String>('getContext') ?? '{}');
 
-  // ── Deterministic pass: free, and kills obvious promos outright. ──
-  final survivors = <Map<String, String>>[];
+  var done = 0;
   for (final item in todo) {
+    if (done >= kScreenBatchSize) break;
+    final id = item['messageId'];
+
+    // The rules decide whether this is a payment. Local models were measurably
+    // worse at that call than these patterns, so they are not consulted for it.
     final local = screenNotification(item['rawTitle'] ?? '', item['rawText'] ?? '');
     if (local.verdict == ScreenVerdict.rejected) {
-      await _drop(item['messageId']);
+      await _drop(id);
       continue;
     }
-    survivors.add(item);
-  }
-  if (survivors.isEmpty) return;
+    if (id == null) continue;
 
-  // ── AI pass. Without a key the items stay queued, unmarked, so the app
-  //    screens them itself later rather than guessing here. ──
-  final key = isEmbeddedGeminiKeyConfigured ? kEmbeddedGeminiApiKey : context.apiKey;
-  if (key == null || key.isEmpty) return;
-
-  final screener =
-      TransactionScreener(apiKey: key, userName: context.accountHolderName);
-
-  for (var i = 0; i < survivors.length; i += kScreenBatchSize) {
-    final chunk =
-        survivors.sublist(i, (i + kScreenBatchSize).clamp(0, survivors.length));
-    final verdicts = await screener.screen(
-      [for (final c in chunk) ScreenRequest(c['rawTitle'] ?? '', c['rawText'] ?? '')],
-      context.accounts,
-      context.categories,
+    final merchant = local.merchant.trim();
+    final category = await categoriseMerchant(
+      merchant: merchant,
+      categories: context.categories,
+      backend: context.backend,
+      timeout: kBackgroundTimeout,
     );
-    // A failed call leaves the batch unmarked for the app to retry.
-    if (verdicts == null) continue;
 
-    for (var j = 0; j < chunk.length; j++) {
-      final id = chunk[j]['messageId'];
-      if (id == null) continue;
-      final verdict = verdicts[j];
-
-      if (!verdict.isTransaction) {
-        await _drop(id);
-        continue;
-      }
-      await backgroundChannel.invokeMethod('updateQueueItem', {
-        'id': id,
-        'fields': <String, String>{
-          ScreenedKeys.marker: '1',
-          ScreenedKeys.amount: verdict.amount?.toString() ?? '',
-          ScreenedKeys.direction: verdict.direction ?? '',
-          ScreenedKeys.merchant: verdict.merchant ?? '',
-          ScreenedKeys.accountId: verdict.accountId ?? '',
-          ScreenedKeys.categoryId: verdict.categoryId ?? '',
-          ScreenedKeys.reference: verdict.reference ?? '',
-          ScreenedKeys.selfTransfer: verdict.selfTransfer ? '1' : '0',
-          ScreenedKeys.reason: verdict.reason,
-        },
-      });
-    }
+    await backgroundChannel.invokeMethod('updateQueueItem', {
+      'id': id,
+      'fields': <String, String>{
+        ScreenedKeys.marker: '1',
+        ScreenedKeys.merchant: merchant,
+        ScreenedKeys.categoryId: category?.id ?? '',
+      },
+    });
+    done++;
   }
 }
 
@@ -198,8 +179,8 @@ Future<void> _drop(String? messageId) async {
   } catch (_) {}
 }
 
-/// Rebuilds a [ScreenedItem] from what a background pass wrote onto a queued
-/// item, so the app can use it without calling the AI again.
+/// Rebuilds what a background pass wrote onto a queued item, so the app does not
+/// redo the slow part.
 ScreenedItem? screenedItemFrom(Map<String, String> queued) {
   if (queued[ScreenedKeys.marker] != '1') return null;
   String? text(String key) {
@@ -208,15 +189,8 @@ ScreenedItem? screenedItemFrom(Map<String, String> queued) {
   }
 
   return ScreenedItem(
-    isTransaction: true,
-    reason: queued[ScreenedKeys.reason] ?? '',
-    amount: double.tryParse(queued[ScreenedKeys.amount] ?? ''),
-    direction: text(ScreenedKeys.direction),
     merchant: text(ScreenedKeys.merchant),
-    accountId: text(ScreenedKeys.accountId),
     categoryId: text(ScreenedKeys.categoryId),
-    reference: text(ScreenedKeys.reference),
-    selfTransfer: queued[ScreenedKeys.selfTransfer] == '1',
   );
 }
 
@@ -226,7 +200,7 @@ Future<void> registerBackgroundScreening({
   required List<AccountModel> accounts,
   required List<CategoryModel> categories,
   required String accountHolderName,
-  String? apiKey,
+  LocalAiBackend? backend,
 }) async {
   const channel = MethodChannel('com.weberq.cashiflow/upi');
   try {
@@ -245,13 +219,32 @@ Future<void> registerBackgroundScreening({
           for (final c in categories) {'id': c.id, 'name': c.name, 'type': c.type}
         ],
         'holder': accountHolderName,
-        'apiKey': apiKey ?? '',
+        'backend': backend?.id,
       }),
     });
   } catch (e) {
     debugPrint('Could not set up background screening: $e');
   }
 }
+
+/// Publishes the current accounts, categories, holder name and chosen engine
+/// for the background isolate.
+///
+/// Must run whenever any of those change, not only at startup: picking an
+/// engine in Settings and never republishing left the background pass running
+/// rules-only while the UI said otherwise.
+Future<void> publishBackgroundContext({
+  required List<AccountModel> accounts,
+  required List<CategoryModel> categories,
+  required String accountHolderName,
+  LocalAiBackend? backend,
+}) =>
+    registerBackgroundScreening(
+      accounts: accounts,
+      categories: categories,
+      accountHolderName: accountHolderName,
+      backend: backend,
+    );
 
 /// Tells the native side whether the app is on screen. The background isolate
 /// stands down while it is, so the two never work the same queue at once.

@@ -33,6 +33,9 @@ class MainActivity : FlutterActivity() {
     override fun onPause() {
         super.onPause()
         NotificationQueue.setAppInForeground(applicationContext, false)
+        // Let go of the model and the binding; the background isolate takes over
+        // and there is no reason to hold a few hundred MB while we are away.
+        LocalAiBridge.release()
     }
 
     /** Nudges Android to re-bind the notification listener. */
@@ -49,6 +52,9 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+
+        // On-device inference, available to the UI isolate.
+        LocalAiBridge.register(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
 
         // ── UPI Intent MethodChannel ──
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPI_CHANNEL)
@@ -88,9 +94,9 @@ class MainActivity : FlutterActivity() {
                         if (value) BackgroundScreener.shutdown()
                         result.success(true)
                     }
-                    // Accounts, categories and the API key live in Hive, which
-                    // the background isolate must not open. The app mirrors what
-                    // the screener needs into shared prefs instead.
+                    // Accounts, categories and the chosen engine live in Hive,
+                    // which the background isolate must not open. The app mirrors
+                    // what the screener needs into shared prefs instead.
                     "setScreeningContext" -> {
                         val json = call.argument<String>("json") ?: "{}"
                         NotificationQueue.writeScreeningContext(applicationContext, json)

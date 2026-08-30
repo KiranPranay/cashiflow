@@ -2,6 +2,10 @@ allprojects {
     repositories {
         google()
         mavenCentral()
+        // Tara Core's client SDK is not on a public repo. Publish it with:
+        //   cd ~/projects/taracore && ./gradlew :api:publishToMavenLocal \
+        //       :client-sdk:publishToMavenLocal
+        mavenLocal()
     }
 }
 

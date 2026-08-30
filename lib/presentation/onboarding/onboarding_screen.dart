@@ -150,7 +150,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
     }
 
     // 3. Settings last, merged onto whatever is already stored so an existing
-    //    API key or cleanup timestamp survives.
+    //    engine choice or cleanup timestamp survives.
     final settingsRepo = ref.read(userSettingsRepositoryProvider);
     final existing = await settingsRepo.getSettings();
     final holder = _holderNameCtrl.text.trim();

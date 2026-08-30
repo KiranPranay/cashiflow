@@ -19,6 +19,9 @@ class UserSettingsModel extends HiveObject {
   @HiveField(4)
   final DateTime? lastNotificationCleanup;
 
+  /// LEGACY: the app used to call the Gemini API for screening. It is now
+  /// entirely on-device, so this is kept only so old records still load.
+  @Deprecated('Screening is on-device; see localAiBackend')
   @HiveField(5)
   final String? geminiApiKey;
 
@@ -26,6 +29,12 @@ class UserSettingsModel extends HiveObject {
   /// made to themselves, which are Transfers rather than income.
   @HiveField(6)
   final String? accountHolderName;
+
+  /// Which on-device engine sorts payments into categories: 'aicore',
+  /// 'taracore', or null for the built-in rules alone. Nothing leaves the phone
+  /// either way.
+  @HiveField(7)
+  final String? localAiBackend;
 
   UserSettingsModel({
     this.id = 'settings',
@@ -35,6 +44,7 @@ class UserSettingsModel extends HiveObject {
     this.lastNotificationCleanup,
     this.geminiApiKey,
     this.accountHolderName,
+    this.localAiBackend,
   });
 
   UserSettingsModel copyWith({
@@ -44,6 +54,8 @@ class UserSettingsModel extends HiveObject {
     DateTime? lastNotificationCleanup,
     String? geminiApiKey,
     String? accountHolderName,
+    String? localAiBackend,
+    bool clearLocalAiBackend = false,
   }) {
     return UserSettingsModel(
       id: this.id,
@@ -53,6 +65,8 @@ class UserSettingsModel extends HiveObject {
       lastNotificationCleanup: lastNotificationCleanup ?? this.lastNotificationCleanup,
       geminiApiKey: geminiApiKey ?? this.geminiApiKey,
       accountHolderName: accountHolderName ?? this.accountHolderName,
+      localAiBackend:
+          clearLocalAiBackend ? null : (localAiBackend ?? this.localAiBackend),
     );
   }
 }

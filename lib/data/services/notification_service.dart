@@ -5,9 +5,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:cashi_flow/core/notification_rules.dart';
-import 'package:cashi_flow/core/secrets.dart';
 import 'package:cashi_flow/data/services/background_screening.dart';
-import 'package:cashi_flow/data/services/transaction_screener.dart';
+import 'package:cashi_flow/data/services/local_ai.dart';
+import 'package:cashi_flow/data/services/local_categoriser.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
@@ -32,28 +32,6 @@ const Duration _kCrossSourceWindow = Duration(minutes: 6);
 
 /// How far back to look for an identical re-post of the same notification.
 const Duration _kFingerprintWindow = Duration(hours: 48);
-
-/// Keyword hints used when the AI is unavailable, so an offline capture still
-/// lands in a sensible category instead of "Unknown".
-const Map<String, List<String>> _kCategoryHints = {
-  'Food & Dining': [
-    'swiggy', 'zomato', 'restaurant', 'cafe', 'food', 'kfc', 'dominos',
-    'pizza', 'mcdonald', 'starbucks', 'bakery', 'hotel', 'biryani',
-  ],
-  'Shopping': [
-    'amazon', 'flipkart', 'myntra', 'ajio', 'meesho', 'nykaa', 'store',
-    'mart', 'retail', 'bazaar', 'shop',
-  ],
-  'Transport': [
-    'uber', 'ola', 'rapido', 'irctc', 'petrol', 'fuel', 'hpcl', 'bpcl',
-    'indian oil', 'metro', 'fastag', 'parking',
-  ],
-  'Bills & Utilities': [
-    'airtel', 'jio', 'vodafone', 'vi ', 'bsnl', 'electricity', 'recharge',
-    'broadband', 'gas', 'water', 'dth', 'google play', 'credit card bill',
-  ],
-  'Salary': ['salary', 'payroll', 'wages', 'stipend'],
-};
 
 class NotificationService {
   final TransactionRepository _repo;
@@ -146,15 +124,10 @@ class NotificationService {
 
   // ───────────────────────────── screening ─────────────────────────────
 
-  /// Resolves which Gemini API key to use:
-  ///  (a) the embedded key if it's been baked in (non-empty, not placeholder),
-  ///  otherwise (b) the user's own key from settings. Returns null if neither.
-  String? _resolveGeminiKey(UserSettingsModel? settings) {
-    if (isEmbeddedGeminiKeyConfigured) return kEmbeddedGeminiApiKey;
-    final userKey = settings?.geminiApiKey;
-    if (userKey != null && userKey.isNotEmpty) return userKey;
-    return null;
-  }
+  /// The on-device engine the user picked, or null for rules only. Nothing
+  /// here ever reaches the network.
+  LocalAiBackend? _backend(UserSettingsModel? settings) =>
+      LocalAiBackend.fromId(settings?.localAiBackend);
 
   /// Screens a batch of raw notifications and persists whatever survives.
   ///
@@ -202,56 +175,44 @@ class NotificationService {
     }
     if (survivors.isEmpty) return handled;
 
-    // ── Pass 2: AI screening, for the items the background pass did not
-    //    already judge. Sending those again would pay for the same answer. ──
-    final verdicts = <int, ScreenedItem>{...preScreened};
-    final unscreened = [
-      for (var i = 0; i < survivors.length; i++)
-        if (!preScreened.containsKey(i)) i
-    ];
-    final key = _resolveGeminiKey(settings);
-    if (unscreened.isNotEmpty && key != null && key.isNotEmpty) {
-      final screener = TransactionScreener(
-        apiKey: key,
-        userName: _primaryAccountHolder(settings),
-      );
-      final results = await screener.screen(
-        [
-          for (final i in unscreened)
-            ScreenRequest(survivors[i].data['rawTitle'] ?? '',
-                survivors[i].data['rawText'] ?? '')
-        ],
-        accounts,
-        categories,
-      );
-      if (results != null) {
-        for (var j = 0; j < unscreened.length && j < results.length; j++) {
-          verdicts[unscreened[j]] = results[j];
-        }
+    // ── Pass 2: work out a category for each survivor. ──
+    //
+    // Deciding whether something is a payment stays with the rules above. On a
+    // Pixel 9a the small models available on-device were measurably worse at
+    // that judgement — a 0.5B model called every advert a payment — so they are
+    // not asked. They are asked only to place a merchant the keyword list does
+    // not recognise, which is a short multiple-choice question and the shape
+    // they handle well.
+    final backend = _backend(settings);
+    final resolvedCategories = <int, CategoryModel?>{};
+    for (var i = 0; i < survivors.length; i++) {
+      final pre = preScreened[i];
+      if (pre?.categoryId != null) {
+        // A background pass already settled this one.
+        resolvedCategories[i] = categories
+            .where((c) => c.id == pre!.categoryId)
+            .cast<CategoryModel?>()
+            .firstOrNull;
+        continue;
       }
+      final merchant = (pre?.merchant ?? survivors[i].local.merchant).trim();
+      resolvedCategories[i] = await categoriseMerchant(
+        merchant: merchant,
+        categories: categories,
+        backend: backend,
+      );
     }
 
     // ── Pass 3: persist. ──
     for (var i = 0; i < survivors.length; i++) {
       final c = survivors[i];
-      final ai = verdicts[i];
-
-      if (ai != null && !ai.isTransaction) {
-        print('Rejected by AI (${ai.reason}): ${c.data['rawTitle']}');
-        final id = c.data['messageId'];
-        if (id != null) handled.add(id);
-        continue;
-      }
-
-      // With no AI verdict available we only trust the deterministic pass.
-      // Ambiguous items are held in the native queue and re-screened later
-      // rather than guessed at.
-      if (ai == null && c.local.verdict != ScreenVerdict.transaction) {
-        print('No AI verdict and locally ambiguous; leaving queued: ${c.data['rawTitle']}');
-        continue;
-      }
-
-      final ok = await _persist(c, ai, accounts, categories);
+      final ok = await _persist(
+        c,
+        preScreened[i],
+        resolvedCategories[i],
+        accounts,
+        categories,
+      );
       final id = c.data['messageId'];
       if (ok && id != null) handled.add(id);
     }
@@ -269,6 +230,7 @@ class NotificationService {
   Future<bool> _persist(
     _Candidate c,
     ScreenedItem? ai,
+    CategoryModel? category,
     List<AccountModel> accounts,
     List<CategoryModel> categories,
   ) async {
@@ -277,7 +239,7 @@ class NotificationService {
     final rawText = data['rawText'] ?? '';
     final messageId = data['messageId'];
 
-    final amount = ai?.amount ?? c.local.amount;
+    final amount = c.local.amount;
     if (amount == null || amount <= 0) {
       print('Skipping: no usable amount. raw="$rawTitle : $rawText"');
       return true; // unparseable — clear it rather than retrying forever
@@ -290,15 +252,21 @@ class NotificationService {
         ? DateTime.fromMillisecondsSinceEpoch(postedAtMs)
         : DateTime.now();
 
-    final reference = ai?.reference ?? c.local.reference;
+    final reference = c.local.reference;
     final merchant = (ai?.merchant ?? c.local.merchant).trim();
 
     // A payment between the user's own accounts must keep its real direction —
     // "Received Rs.500 ... from <your own name>" is money IN — or the account
     // balance cannot be derived. The self-transfer flag is what keeps it out of
     // the income and expense totals, where it would double-count.
-    final type = ai?.direction ?? c.local.type;
-    final isSelfTransfer = ai?.selfTransfer == true;
+    final type = c.local.type;
+    // A transfer to the user's own name is money moving between their own
+    // accounts, so it must not count as income or expense.
+    final holder = _primaryAccountHolder(await _settingsRepo.getSettings());
+    final isSelfTransfer = holder.isNotEmpty &&
+        merchant.toLowerCase().contains(holder.toLowerCase().split(' ').first) &&
+        merchant.toLowerCase().replaceAll(' ', '') ==
+            holder.toLowerCase().replaceAll(' ', '');
 
     // ── Dedupe ──
     if (await _isDuplicate(
@@ -311,9 +279,7 @@ class NotificationService {
       return true;
     }
 
-    final account = _resolveAccount(ai?.accountId, '$rawTitle $rawText', accounts);
-    final category =
-        _resolveCategory(ai?.categoryId, merchant, type, categories);
+    final account = _resolveAccount(null, '$rawTitle $rawText', accounts);
 
     // A user-initiated payment from the Pay Hub sits in 'pending' waiting for
     // its confirmation notification. Match on that, never on other captures.
@@ -338,12 +304,10 @@ class NotificationService {
     final resolvedAccount = account ?? await _getOrCreateUnknownAccount();
     final resolvedCategory = category ?? await _getOrCreateUnknownCategory();
 
-    // Fully-resolved captures skip the review queue; anything the screener was
-    // unsure about still lands in the inbox for the user to confirm.
-    final fullyResolved = ai != null &&
-        ai.accountId != null &&
-        ai.categoryId != null &&
-        merchant.isNotEmpty;
+    // A capture only skips the review inbox when everything about it is known:
+    // which account, which category, and who it was with. Anything less is a
+    // question for the user rather than a guess.
+    final fullyResolved = account != null && category != null && merchant.isNotEmpty;
 
     final tx = TransactionModel(
       id: messageId ?? DateTime.now().millisecondsSinceEpoch.toString(),
@@ -354,7 +318,7 @@ class NotificationService {
       accountId: resolvedAccount.id,
       categoryId: resolvedCategory.id,
       referenceNumber: reference,
-      description: ai?.reason.isNotEmpty == true ? ai!.reason : null,
+      description: null,
       status: fullyResolved ? 'success' : 'needs_review',
       rawNotificationText: '$rawTitle : $rawText',
       isSelfTransfer: isSelfTransfer,
@@ -438,26 +402,6 @@ class NotificationService {
       }
     }
     return best;
-  }
-
-  /// Picks the category: the AI's choice, else a keyword match on the merchant.
-  CategoryModel? _resolveCategory(String? aiCategoryId, String merchant,
-      String type, List<CategoryModel> categories) {
-    if (aiCategoryId != null) {
-      for (final c in categories) {
-        if (c.id == aiCategoryId) return c;
-      }
-    }
-    if (merchant.isEmpty) return null;
-
-    final lower = merchant.toLowerCase();
-    for (final entry in _kCategoryHints.entries) {
-      if (!entry.value.any(lower.contains)) continue;
-      for (final c in categories) {
-        if (c.name.toLowerCase() == entry.key.toLowerCase()) return c;
-      }
-    }
-    return null;
   }
 
   Future<AccountModel> _getOrCreateUnknownAccount() async {
