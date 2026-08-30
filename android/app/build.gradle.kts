@@ -56,6 +56,10 @@ dependencies {
 
     // Runs the daily data copy while the phone is idle, and survives reboot.
     implementation("androidx.work:work-runtime-ktx:2.9.1")
+
+    // Writing the daily copy into a folder the user picked, which is the only
+    // way to put it somewhere an uninstall will not take with it.
+    implementation("androidx.documentfile:documentfile:1.0.1")
 }
 
 flutter {

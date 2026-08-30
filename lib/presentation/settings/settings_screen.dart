@@ -579,12 +579,53 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         child: const Text('Restore'),
                       ),
                     ),
+                const SizedBox(height: 12),
+                const Divider(height: 1),
                 const SizedBox(height: 8),
                 Text(
-                  'Saved in ${current.location}. This copy is removed if you '
-                  'uninstall the app — use Export Backup to keep one somewhere '
-                  'safer.',
-                  style: const TextStyle(fontSize: 11, fontStyle: FontStyle.italic),
+                  current.hasDurableFolder
+                      ? 'Also copied to "${current.folderName}", which stays '
+                          'even if the app is uninstalled.'
+                      : 'Copies on the phone are removed if you uninstall the '
+                          'app. Pick a folder to keep one that survives.',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    TextButton.icon(
+                      onPressed: () async {
+                        final name = await DailyBackup.pickFolder();
+                        current = await DailyBackup.status();
+                        setLocal(() {});
+                        if (name != null && ctx.mounted) {
+                          // Fill it straight away rather than leaving the user
+                          // to wonder until tonight.
+                          await DailyBackup.backupNow();
+                          current = await DailyBackup.status();
+                          setLocal(() {});
+                        }
+                      },
+                      icon: const Icon(Icons.folder_open, size: 18),
+                      label: Text(current.hasDurableFolder
+                          ? 'Change folder'
+                          : 'Choose a folder'),
+                    ),
+                    if (current.hasDurableFolder)
+                      TextButton(
+                        onPressed: () async {
+                          await DailyBackup.clearFolder();
+                          current = await DailyBackup.status();
+                          setLocal(() {});
+                        },
+                        child: const Text('Stop'),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  'On this phone: ${current.location}',
+                  style: const TextStyle(fontSize: 10, fontStyle: FontStyle.italic),
                 ),
               ],
             ),

@@ -1,7 +1,9 @@
 package com.weberq.cashiflow
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
+import androidx.documentfile.provider.DocumentFile
 import androidx.work.Constraints
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
@@ -54,6 +56,9 @@ object DailyBackup {
     private const val PREFS = NotificationQueue.PREFS
     private const val KEY_LAST_BACKUP = "last_backup_at"
 
+    /** Tree the user chose for copies that must outlive an uninstall. */
+    private const val KEY_FOLDER_URI = "backup_folder_uri"
+
     /**
      * Where copies live: the app's own folder on external storage, so the user
      * can reach them with a file manager or over USB without the app doing
@@ -100,6 +105,66 @@ object DailyBackup {
         return next.timeInMillis - now.timeInMillis
     }
 
+    /** The folder the user picked, or null when they have not picked one. */
+    fun chosenFolder(context: Context): Uri? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getString(KEY_FOLDER_URI, null)?.let(Uri::parse)
+
+    fun setChosenFolder(context: Context, uri: Uri?) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .apply { if (uri == null) remove(KEY_FOLDER_URI) else putString(KEY_FOLDER_URI, uri.toString()) }
+            .apply()
+    }
+
+    /** A readable name for the chosen folder, for Settings to show. */
+    fun chosenFolderName(context: Context): String? {
+        val uri = chosenFolder(context) ?: return null
+        return try {
+            DocumentFile.fromTreeUri(context, uri)?.name ?: uri.lastPathSegment
+        } catch (_: Exception) {
+            uri.lastPathSegment
+        }
+    }
+
+    /**
+     * Mirrors today's copy into the user's folder.
+     *
+     * Best-effort on purpose: the folder can be on a card that has been removed,
+     * or in a cloud provider that is offline, and none of that should fail the
+     * backup that already succeeded on the phone.
+     */
+    private fun mirrorToChosenFolder(context: Context, from: File, day: String) {
+        val treeUri = chosenFolder(context) ?: return
+        try {
+            val tree = DocumentFile.fromTreeUri(context, treeUri) ?: return
+            if (!tree.canWrite()) {
+                Log.w(TAG, "Chosen backup folder is no longer writable.")
+                return
+            }
+            // One folder per day, replacing any half-written earlier attempt.
+            tree.findFile(day)?.delete()
+            val dayDir = tree.createDirectory(day) ?: return
+            for (file in from.listFiles() ?: emptyArray()) {
+                val target = dayDir.createFile("application/octet-stream", file.name) ?: continue
+                context.contentResolver.openOutputStream(target.uri)?.use { out ->
+                    file.inputStream().use { it.copyTo(out) }
+                }
+            }
+            pruneChosenFolder(tree)
+            Log.d(TAG, "Mirrored $day into the chosen folder.")
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not mirror into the chosen folder", e)
+        }
+    }
+
+    private fun pruneChosenFolder(tree: DocumentFile) {
+        tree.listFiles()
+            .filter { it.isDirectory && it.name != null }
+            .sortedByDescending { it.name }
+            .drop(KEEP)
+            .forEach { it.delete() }
+    }
+
     /** Takes a copy now. Returns false only when nothing could be copied. */
     /**
      * Where Hive keeps its boxes.
@@ -137,6 +202,7 @@ object DailyBackup {
                 return true
             }
             prune(context)
+            mirrorToChosenFolder(context, target, stamp)
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit().putLong(KEY_LAST_BACKUP, System.currentTimeMillis()).apply()
             Log.d(TAG, "Backed up $copied box(es) to ${target.absolutePath}")
@@ -169,6 +235,7 @@ object DailyBackup {
             "lastBackupAt" to last,
             "days" to days,
             "location" to backupRoot(context).absolutePath,
+            "folderName" to (chosenFolderName(context) ?: ""),
         )
     }
 

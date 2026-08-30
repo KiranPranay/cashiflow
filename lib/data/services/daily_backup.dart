@@ -27,11 +27,18 @@ class BackupStatus {
   /// Where the copies live, so Settings can tell the user where to look.
   final String location;
 
+  /// Name of the folder the user chose for copies that outlive an uninstall,
+  /// or empty when they have not chosen one.
+  final String folderName;
+
   const BackupStatus({
     this.lastBackup,
     this.snapshots = const [],
     this.location = '',
+    this.folderName = '',
   });
+
+  bool get hasDurableFolder => folderName.isNotEmpty;
 
   bool get hasAny => snapshots.isNotEmpty;
 
@@ -59,6 +66,7 @@ class DailyBackup {
             BackupSnapshot(d.toString())
         ],
         location: (raw['location'] ?? '').toString(),
+        folderName: (raw['folderName'] ?? '').toString(),
       );
     } catch (_) {
       return const BackupStatus();
@@ -72,6 +80,27 @@ class DailyBackup {
     } catch (_) {
       return false;
     }
+  }
+
+  /// Asks the user for a folder to keep copies in. Returns its name, or null
+  /// if they backed out.
+  ///
+  /// A copy in the app's own storage goes with an uninstall; one in a folder
+  /// the user picked does not. The permission is taken persistably so the daily
+  /// job can still write there after a reboot.
+  static Future<String?> pickFolder() async {
+    try {
+      return await _channel.invokeMethod<String>('pickBackupFolder');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Stops copying to the chosen folder and gives up access to it.
+  static Future<void> clearFolder() async {
+    try {
+      await _channel.invokeMethod('clearBackupFolder');
+    } catch (_) {}
   }
 
   /// Puts a saved copy back. The app must be restarted afterwards: Hive has the

@@ -2,6 +2,7 @@ package com.weberq.cashiflow
 
 import android.content.ComponentName
 import android.content.Intent
+import android.app.Activity
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -18,8 +19,39 @@ import org.json.JSONObject
 
 class MainActivity : FlutterActivity() {
     private val UPI_CHANNEL = "com.weberq.cashiflow/upi"
+    private val PICK_BACKUP_FOLDER = 4021
+
+    /** Answered once the folder picker returns. */
+    private var pendingFolderResult: MethodChannel.Result? = null
     private val NOTIF_CHANNEL = "com.weberq.cashiflow/notifications"
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != PICK_BACKUP_FOLDER) return
+
+        val result = pendingFolderResult
+        pendingFolderResult = null
+        val uri = data?.data
+        if (resultCode != Activity.RESULT_OK || uri == null) {
+            result?.success(null)
+            return
+        }
+        // Without taking this, the grant dies with the process and the daily
+        // copy silently stops reaching the folder.
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (e: Exception) {
+            android.util.Log.e("MainActivity", "Could not hold on to the folder", e)
+            result?.success(null)
+            return
+        }
+        DailyBackup.setChosenFolder(applicationContext, uri)
+        result?.success(DailyBackup.chosenFolderName(applicationContext) ?: uri.lastPathSegment)
+    }
 
     override fun onResume() {
         super.onResume()
@@ -116,6 +148,36 @@ class MainActivity : FlutterActivity() {
                             val ok = DailyBackup.run(applicationContext)
                             runOnUiThread { result.success(ok) }
                         }.start()
+                    }
+                    "pickBackupFolder" -> {
+                        pendingFolderResult = result
+                        try {
+                            startActivityForResult(
+                                Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                                ),
+                                PICK_BACKUP_FOLDER,
+                            )
+                        } catch (e: Exception) {
+                            pendingFolderResult = null
+                            result.error("NO_PICKER", e.message, null)
+                        }
+                    }
+                    "clearBackupFolder" -> {
+                        DailyBackup.chosenFolder(applicationContext)?.let { uri ->
+                            try {
+                                contentResolver.releasePersistableUriPermission(
+                                    uri,
+                                    Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                                        Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                                )
+                            } catch (_: Exception) {
+                            }
+                        }
+                        DailyBackup.setChosenFolder(applicationContext, null)
+                        result.success(true)
                     }
                     "restoreBackup" -> {
                         val day = call.argument<String>("day")
