@@ -19,9 +19,14 @@ class UserSettingsModel extends HiveObject {
   @HiveField(4)
   final DateTime? lastNotificationCleanup;
 
-  /// LEGACY: the app used to call the Gemini API for screening. It is now
-  /// entirely on-device, so this is kept only so old records still load.
-  @Deprecated('Screening is on-device; see localAiBackend')
+  /// Key for a cloud screening API, kept for platforms that have no on-device
+  /// engine to fall back on.
+  ///
+  /// Android does not use it: screening runs entirely on the phone through
+  /// [localAiBackend]. It stays in the model, and round-trips through backup,
+  /// so an iOS or web build can hold a Gemini-style key in the same slot
+  /// without a schema change and without the two platforms disagreeing about
+  /// what a settings record looks like.
   @HiveField(5)
   final String? geminiApiKey;
 

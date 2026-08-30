@@ -13,9 +13,23 @@ void main() {
       ScreenedKeys.marker: '1',
       ScreenedKeys.merchant: 'Zomato Limited',
       ScreenedKeys.categoryId: 'cat_1',
+      ScreenedKeys.categoryFromModel: '0',
     })!;
     expect(screened.merchant, 'Zomato Limited');
     expect(screened.categoryId, 'cat_1');
+    expect(screened.categoryFromModel, isFalse);
+  });
+
+  test('carries whether a model guessed the category', () {
+    // The app files a keyword match straight away but sends a model's guess to
+    // the review inbox, so this flag has to survive the queue.
+    final guessed = screenedItemFrom({
+      ScreenedKeys.marker: '1',
+      ScreenedKeys.merchant: 'Apollo Pharmacy',
+      ScreenedKeys.categoryId: 'cat_1',
+      ScreenedKeys.categoryFromModel: '1',
+    })!;
+    expect(guessed.categoryFromModel, isTrue);
   });
 
   test('an unmarked item is not treated as screened', () {

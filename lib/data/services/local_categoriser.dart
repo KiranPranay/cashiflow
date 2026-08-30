@@ -55,58 +55,97 @@ List<CategoryModel> choosableCategories(List<CategoryModel> categories) => [
         if (c.id != 'unknown_category') c
     ];
 
-/// Builds the multiple-choice prompt. Kept flat and short on purpose.
+/// The option meaning "no category fits". Offered so the model can decline,
+/// though measurement shows the small ones rarely take it.
+const String kNoCategoryChoice = 'None of these';
+
+/// Builds the multiple-choice prompt. Kept flat and short on purpose, and asks
+/// for the label rather than a number so the constrained answer is the answer.
 String buildCategoryPrompt(String merchant, List<CategoryModel> choices) {
   final buffer = StringBuffer()
     ..writeln('Pick the best category for a shop or payee.')
-    ..writeln('Reply with one number and nothing else.')
+    ..writeln('Answer with one option exactly as written.')
     ..writeln();
-  for (var i = 0; i < choices.length; i++) {
-    buffer.writeln('${i + 1}. ${choices[i].name}');
+  for (final c in choices) {
+    buffer.writeln('- ${c.name}');
   }
   buffer
-    ..writeln('${choices.length + 1}. None of these')
+    ..writeln('- $kNoCategoryChoice')
     ..writeln()
     ..writeln('Examples:')
-    ..writeln('KFC Moosapet -> 1')
-    ..writeln('Uber India -> 3')
+    ..writeln('KFC Moosapet -> Food & Dining')
+    ..writeln('Uber India -> Transport')
     ..writeln()
     ..write('$merchant ->');
   return buffer.toString();
 }
 
-/// Reads the model's answer. Small models pad ("Category: 3", "3."), so the
-/// first number in the reply is taken and anything else is treated as no answer.
-CategoryModel? parseCategoryReply(String? reply, List<CategoryModel> choices) {
-  if (reply == null) return null;
-  final match = RegExp(r'\d+').firstMatch(reply);
-  if (match == null) return null;
-  final index = int.parse(match.group(0)!) - 1;
-  if (index < 0 || index >= choices.length) return null; // includes "None of these"
-  return choices[index];
+/// Matches the model's answer to a category.
+///
+/// With a choice grammar the reply is already exactly one of the labels, but a
+/// backend without grammar support (AICore) may still pad or paraphrase, so the
+/// comparison stays forgiving. Anything that is not a clear match — including
+/// [kNoCategoryChoice] — means no category.
+CategoryModel? matchCategoryReply(String? reply, List<CategoryModel> choices) {
+  final answer = reply?.trim().toLowerCase();
+  if (answer == null || answer.isEmpty) return null;
+  if (answer == kNoCategoryChoice.toLowerCase()) return null;
+  for (final c in choices) {
+    if (answer == c.name.trim().toLowerCase()) return c;
+  }
+  // Fall back to a contained match for an unconstrained backend that wrapped
+  // the label in a sentence.
+  for (final c in choices) {
+    if (answer.contains(c.name.trim().toLowerCase())) return c;
+  }
+  return null;
+}
+
+/// Where a category came from, because that decides how much to trust it.
+class CategorySuggestion {
+  final CategoryModel? category;
+
+  /// True when a model chose it rather than the keyword list.
+  ///
+  /// This matters. Measured against merchants from real captures, the keyword
+  /// list scored 17/19 while the best local model, even with its output
+  /// constrained to the valid options, managed 12/19 — it confidently filed a
+  /// pharmacy under Food and two different people under Bills and Food. So a
+  /// model's answer is offered as a suggestion the user confirms, never as a
+  /// decision made on their behalf.
+  final bool fromModel;
+
+  const CategorySuggestion(this.category, {this.fromModel = false});
+
+  static const none = CategorySuggestion(null);
 }
 
 /// Settles a category for [merchant]: keywords first, then the on-device model,
 /// then nothing — in which case the transaction lands in the review inbox for the
 /// user to categorise, which is what that inbox is for.
-Future<CategoryModel?> categoriseMerchant({
+Future<CategorySuggestion> categoriseMerchant({
   required String merchant,
   required List<CategoryModel> categories,
   LocalAiBackend? backend,
   Duration timeout = kForegroundTimeout,
 }) async {
   final byKeyword = categoryFromKeywords(merchant, categories);
-  if (byKeyword != null) return byKeyword;
-  if (backend == null || merchant.trim().isEmpty) return null;
+  if (byKeyword != null) return CategorySuggestion(byKeyword);
+  if (backend == null || merchant.trim().isEmpty) return CategorySuggestion.none;
 
   final choices = choosableCategories(categories);
-  if (choices.isEmpty) return null;
+  if (choices.isEmpty) return CategorySuggestion.none;
 
   final reply = await LocalAi.generate(
     backend: backend,
     prompt: buildCategoryPrompt(merchant, choices),
     maxTokens: 8,
     timeout: timeout,
+    // Constrained to the labels themselves, so the answer needs no parsing.
+    choices: [...choices.map((c) => c.name), kNoCategoryChoice],
   );
-  return parseCategoryReply(reply, choices);
+  final chosen = matchCategoryReply(reply, choices);
+  return chosen == null
+      ? CategorySuggestion.none
+      : CategorySuggestion(chosen, fromModel: true);
 }

@@ -184,15 +184,18 @@ class NotificationService {
     // not recognise, which is a short multiple-choice question and the shape
     // they handle well.
     final backend = _backend(settings);
-    final resolvedCategories = <int, CategoryModel?>{};
+    final resolvedCategories = <int, CategorySuggestion>{};
     for (var i = 0; i < survivors.length; i++) {
       final pre = preScreened[i];
       if (pre?.categoryId != null) {
         // A background pass already settled this one.
-        resolvedCategories[i] = categories
-            .where((c) => c.id == pre!.categoryId)
-            .cast<CategoryModel?>()
-            .firstOrNull;
+        resolvedCategories[i] = CategorySuggestion(
+          categories
+              .where((c) => c.id == pre!.categoryId)
+              .cast<CategoryModel?>()
+              .firstOrNull,
+          fromModel: pre!.categoryFromModel,
+        );
         continue;
       }
       final merchant = (pre?.merchant ?? survivors[i].local.merchant).trim();
@@ -209,7 +212,7 @@ class NotificationService {
       final ok = await _persist(
         c,
         preScreened[i],
-        resolvedCategories[i],
+        resolvedCategories[i] ?? CategorySuggestion.none,
         accounts,
         categories,
       );
@@ -230,7 +233,7 @@ class NotificationService {
   Future<bool> _persist(
     _Candidate c,
     ScreenedItem? ai,
-    CategoryModel? category,
+    CategorySuggestion suggestion,
     List<AccountModel> accounts,
     List<CategoryModel> categories,
   ) async {
@@ -280,6 +283,7 @@ class NotificationService {
     }
 
     final account = _resolveAccount(null, '$rawTitle $rawText', accounts);
+    final category = suggestion.category;
 
     // A user-initiated payment from the Pay Hub sits in 'pending' waiting for
     // its confirmation notification. Match on that, never on other captures.
@@ -304,10 +308,15 @@ class NotificationService {
     final resolvedAccount = account ?? await _getOrCreateUnknownAccount();
     final resolvedCategory = category ?? await _getOrCreateUnknownCategory();
 
-    // A capture only skips the review inbox when everything about it is known:
-    // which account, which category, and who it was with. Anything less is a
-    // question for the user rather than a guess.
-    final fullyResolved = account != null && category != null && merchant.isNotEmpty;
+    // A capture only skips the review inbox when everything about it is known
+    // for certain: which account, which category, and who it was with. A
+    // category a model guessed does not count — measured against real
+    // merchants the keyword list was right 17 times in 19 and the best local
+    // model 12, so a guess is offered for confirmation rather than filed.
+    final fullyResolved = account != null &&
+        category != null &&
+        !suggestion.fromModel &&
+        merchant.isNotEmpty;
 
     final tx = TransactionModel(
       id: messageId ?? DateTime.now().millisecondsSinceEpoch.toString(),

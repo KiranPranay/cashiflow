@@ -56,20 +56,40 @@ void main() {
   group('reading the model reply', () {
     final choices = choosableCategories(categories);
 
-    test('takes the first number, however the model pads it', () {
-      // Small models answer "3", "3.", " Category: 3" — all seen in testing.
-      for (final reply in ['3', '3.', ' 3 ', 'Category: 3', '3\nTransport']) {
-        expect(parseCategoryReply(reply, choices)?.id, 'cat_3', reason: reply);
-      }
+    test('matches a label exactly, as a choice grammar produces it', () {
+      expect(matchCategoryReply('Transport', choices)?.id, 'cat_3');
+      expect(matchCategoryReply(' transport ', choices)?.id, 'cat_3');
+      expect(matchCategoryReply('Food & Dining', choices)?.id, 'cat_1');
     });
 
-    test('"none of these" and nonsense both mean no category', () {
-      expect(parseCategoryReply('6', choices), isNull); // the None option
-      expect(parseCategoryReply('99', choices), isNull);
-      expect(parseCategoryReply('0', choices), isNull);
-      expect(parseCategoryReply('I think it is food', choices), isNull);
-      expect(parseCategoryReply('', choices), isNull);
-      expect(parseCategoryReply(null, choices), isNull);
+    test('still copes with a backend that cannot be constrained', () {
+      // AICore has no grammar, so it may wrap the label in a sentence.
+      expect(matchCategoryReply('I would say Transport.', choices)?.id, 'cat_3');
+    });
+
+    test('a declined or unrecognisable answer means no category', () {
+      expect(matchCategoryReply(kNoCategoryChoice, choices), isNull);
+      expect(matchCategoryReply('none of these', choices), isNull);
+      expect(matchCategoryReply('Groceries', choices), isNull);
+      expect(matchCategoryReply('', choices), isNull);
+      expect(matchCategoryReply(null, choices), isNull);
+    });
+  });
+
+  group('where a category came from', () {
+    test('a keyword match is trusted, a model guess is not', () async {
+      final known = await categoriseMerchant(
+        merchant: 'Zomato Limited', categories: categories, backend: null);
+      expect(known.category?.id, 'cat_1');
+      expect(known.fromModel, isFalse,
+          reason: 'keywords were right 17/19 on real merchants; trust them');
+    });
+
+    test('nothing found is nothing claimed', () async {
+      final none = await categoriseMerchant(
+        merchant: 'Qwerty Zxcvb Ltd', categories: categories, backend: null);
+      expect(none.category, isNull);
+      expect(none.fromModel, isFalse);
     });
   });
 
@@ -90,7 +110,7 @@ void main() {
         categories: categories,
         backend: null,
       );
-      expect(result, isNull);
+      expect(result.category, isNull);
     });
 
     test('a known merchant never reaches a model at all', () async {
@@ -101,18 +121,18 @@ void main() {
         categories: categories,
         backend: LocalAiBackend.taracore,
       );
-      expect(result?.id, 'cat_1');
+      expect(result.category?.id, 'cat_1');
     });
   });
 
   group('the prompt', () {
-    test('is flat, numbered, and ends ready for one number', () {
+    test('is flat, labelled, and ends ready for one label', () {
       // Multi-turn few-shot made the small models collapse to a single answer;
       // a flat numbered list was the only shape that worked.
       final prompt = buildCategoryPrompt('Zomato', choosableCategories(categories));
-      expect(prompt, contains('1. Food & Dining'));
-      expect(prompt, contains('6. None of these'));
-      expect(prompt, contains('Reply with one number'));
+      expect(prompt, contains('- Food & Dining'));
+      expect(prompt, contains('- $kNoCategoryChoice'));
+      expect(prompt, contains('exactly as written'));
       expect(prompt.trimRight(), endsWith('Zomato ->'));
     });
   });

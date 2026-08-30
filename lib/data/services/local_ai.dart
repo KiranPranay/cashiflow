@@ -16,6 +16,12 @@ library;
 import 'package:flutter/services.dart';
 
 /// Which on-device engine to use. Absent means "rules only, no model".
+///
+/// Android-only by design: both entries are device services. A platform with no
+/// on-device engine would add its own case here and read its key from
+/// [UserSettingsModel.geminiApiKey], which is kept for exactly that. The
+/// screening pipeline above this enum does not care which it is — it asks for a
+/// category and gets a label back.
 enum LocalAiBackend {
   aicore,
   taracore;
@@ -101,6 +107,7 @@ class LocalAi {
     int maxTokens = 24,
     double temperature = 0,
     Duration timeout = kForegroundTimeout,
+    List<String>? choices,
   }) async {
     try {
       return await _channel.invokeMethod<String>('generate', {
@@ -108,6 +115,9 @@ class LocalAi {
         'prompt': prompt,
         'maxTokens': maxTokens,
         'temperature': temperature,
+        // Tara Core turns this into a grammar, so the reply is exactly one of
+        // these strings and there is nothing to parse.
+        'choices': choices,
       }).timeout(timeout);
     } catch (e) {
       return null;

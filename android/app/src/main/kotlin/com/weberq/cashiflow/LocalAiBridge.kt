@@ -10,6 +10,8 @@ import com.google.ai.edge.aicore.GenerationConfig
 import com.google.ai.edge.aicore.GenerativeModel
 import dev.taracore.api.ChatMessageParcel
 import dev.taracore.api.TaraCoreContract
+import dev.taracore.client.ChatParams
+import dev.taracore.client.Constraint
 import dev.taracore.client.TaraCore
 import dev.taracore.client.TaraCoreClient
 import io.flutter.plugin.common.BinaryMessenger
@@ -69,7 +71,10 @@ object LocalAiBridge {
                 val prompt = call.argument<String>("prompt") ?: ""
                 val maxTokens = call.argument<Int>("maxTokens") ?: 256
                 val temperature = (call.argument<Double>("temperature") ?: 0.0).toFloat()
-                onWorker(result) { generate(context, backend, prompt, maxTokens, temperature) }
+                val choices = call.argument<List<String>>("choices")
+                onWorker(result) {
+                    generate(context, backend, prompt, maxTokens, temperature, choices)
+                }
             }
             "release" -> onWorker(result) { release(); true }
             else -> result.notImplemented()
@@ -148,15 +153,23 @@ object LocalAiBridge {
 
     // ───────────────────────────── generation ─────────────────────────────
 
+    /**
+     * [choices], when given, restricts the answer to exactly one of those
+     * strings. Tara Core compiles it to a grammar so nothing else is samplable,
+     * which removes the parsing guesswork entirely — a small model can no longer
+     * reply "Category: 2" when asked for a label. AICore has no equivalent, so
+     * there the choices are only stated in the prompt.
+     */
     private fun generate(
         context: Context,
         backend: String,
         prompt: String,
         maxTokens: Int,
         temperature: Float,
+        choices: List<String>?,
     ): String = when (backend) {
         BACKEND_AICORE -> generateAiCore(context, prompt, maxTokens, temperature)
-        BACKEND_TARACORE -> generateTaraCore(context, prompt, maxTokens, temperature)
+        BACKEND_TARACORE -> generateTaraCore(context, prompt, maxTokens, temperature, choices)
         else -> throw IllegalArgumentException("Unknown backend: $backend")
     }
 
@@ -181,15 +194,20 @@ object LocalAiBridge {
         prompt: String,
         maxTokens: Int,
         temperature: Float,
+        choices: List<String>?,
     ): String {
         val client = obtainTaraClient(context)
         return runBlocking {
             withTimeout(GENERATE_TIMEOUT_MS) {
                 client.chat(
                     listOf(ChatMessageParcel("user", prompt)),
-                    dev.taracore.client.ChatParams(
+                    ChatParams(
                         maxTokens = maxTokens,
                         temperature = temperature,
+                        // modelId stays null so whatever is already resident
+                        // answers. Naming one risks a 30-120s swap for no gain.
+                        grammar = choices?.takeIf { it.isNotEmpty() }
+                            ?.let { Constraint.oneOf(it) },
                     ),
                 )
             }
