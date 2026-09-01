@@ -35,6 +35,63 @@ const Map<String, List<String>> kCategoryKeywords = {
   'Salary': ['salary', 'payroll', 'wages', 'stipend'],
 };
 
+/// Words that mark a payee as a business rather than a person.
+///
+/// A payee is only put to the model when something here says it is a shop. The
+/// models available on-device answer confidently whatever they are asked, and
+/// on real captures they filed people under Shopping — including the account
+/// holder's own name on a self-transfer. A name is not a spending category, and
+/// no category at all is a better answer than a wrong one.
+const List<String> kBusinessWords = [
+  'ltd', 'limited', 'pvt', 'private', 'llp', 'inc', 'corp', 'company', 'co',
+  'store', 'stores', 'mart', 'market', 'supermarket', 'bazaar', 'retail',
+  'shop', 'shoppe', 'enterprises', 'traders', 'trading', 'agency', 'agencies',
+  'services', 'service', 'solutions', 'systems', 'technologies', 'tech',
+  'pharmacy', 'medical', 'medicals', 'clinic', 'hospital', 'labs', 'diagnostics',
+  'salon', 'spa', 'studio', 'gym', 'fitness',
+  'restaurant', 'cafe', 'hotel', 'foods', 'bakery', 'kitchen', 'dhaba',
+  'movies', 'cinema', 'cinemas', 'theatre', 'multiplex',
+  'petrol', 'fuel', 'filling', 'automobiles', 'motors',
+  'travels', 'tours', 'transport', 'logistics', 'couriers',
+  'bank', 'card', 'finance', 'insurance', 'telecom', 'mobile', 'recharge',
+  'electricity', 'gas', 'water', 'broadband', 'energy', 'power',
+  'university', 'college', 'school', 'academy', 'institute',
+];
+
+/// Whether [payee] reads as a business, and so is worth asking a model about.
+///
+/// Anything with a digit counts — card tails, store numbers and outlet codes all
+/// appear in merchant names and never in a person's. Everything else must carry
+/// a word from [kBusinessWords].
+bool looksLikeBusiness(String payee) {
+  final text = payee.trim().toLowerCase();
+  if (text.isEmpty) return false;
+  if (RegExp(r'[0-9]').hasMatch(text)) return true;
+  final words = text.split(RegExp(r'[^a-z]+')).where((w) => w.isNotEmpty).toSet();
+  return words.any(kBusinessWords.contains);
+}
+
+/// Whether [payee] is the user paying themselves. Their own name carries no
+/// category, and asking a model about it invites a wrong one.
+bool isOwnName(String payee, String accountHolderName) {
+  String key(String s) => s
+      .toLowerCase()
+      .replaceAll(RegExp(r'\b(mr|mrs|ms|dr|shri|smt)\b'), '')
+      .split(RegExp(r'[^a-z]+'))
+      .where((w) => w.length > 2)
+      .toSet()
+      .join(' ');
+  final holder = key(accountHolderName);
+  if (holder.isEmpty) return false;
+  final theirs = key(payee).split(' ').toSet();
+  final mine = holder.split(' ').toSet();
+  if (theirs.isEmpty || mine.isEmpty) return false;
+  // Most of the holder's name words present: bank statements truncate, so
+  // "MR POTLA PRANAY KIRA" has to match "POTLA PRANAY KIRAN".
+  final shared = theirs.intersection(mine).length;
+  return shared >= 2 || (mine.length == 1 && shared == 1);
+}
+
 /// The category a keyword match settles on, or null when nothing matches.
 CategoryModel? categoryFromKeywords(String merchant, List<CategoryModel> categories) {
   if (merchant.trim().isEmpty) return null;
@@ -144,11 +201,20 @@ Future<CategorySuggestion> categoriseMerchant({
   required List<CategoryModel> categories,
   LocalAiBackend? backend,
   Duration timeout = kForegroundTimeout,
+  String accountHolderName = '',
 }) async {
   final trimmed = merchant.trim();
   if (trimmed.isEmpty) return CategorySuggestion.none;
 
   final byKeyword = categoryFromKeywords(trimmed, categories);
+
+  // Money the user moved to themselves is not spending, and a person's name is
+  // not a category. Neither goes to a model, which would answer anyway.
+  if (isOwnName(trimmed, accountHolderName) ||
+      (byKeyword == null && !looksLikeBusiness(trimmed))) {
+    return CategorySuggestion(byKeyword,
+        byKeyword: byKeyword, agreed: byKeyword != null);
+  }
 
   // With no engine configured the keyword list is all there is, and its answer
   // stands on its own — it is the more accurate of the two.

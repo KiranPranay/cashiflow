@@ -76,6 +76,75 @@ void main() {
     });
   });
 
+  group('who gets asked at all', () {
+    // Every wrong category on the device came from a person's name being put to
+    // a model. It answers whatever it is asked, so the fix is not to ask.
+    test('a person is never put to a model', () {
+      for (final name in [
+        'POTLA PRANAY KIRAN',
+        'MR POTLA PRANAY KIRA',
+        'Mohammad Muskan Sult',
+        'Jannu Sannidhi',
+        'From mom',
+      ]) {
+        expect(looksLikeBusiness(name), isFalse, reason: name);
+      }
+    });
+
+    test('a shop is', () {
+      for (final name in [
+        'ZOMATO LIMITED',
+        'APOLLO PHARMACY',
+        'LAKME SALON',
+        'INOX MOVIES',
+        'Dreamplug Service Pr',
+        'Kotak Card x8640', // a digit is enough; people have none
+        'K459 KFC MOOSAPET',
+      ]) {
+        expect(looksLikeBusiness(name), isTrue, reason: name);
+      }
+    });
+
+    test('the account holder is recognised through truncation and titles', () {
+      const holder = 'POTLA PRANAY KIRAN';
+      // Banks truncate and prefix; all of these are the same person.
+      expect(isOwnName('POTLA PRANAY KIRAN', holder), isTrue);
+      expect(isOwnName('MR POTLA PRANAY KIRA', holder), isTrue);
+      expect(isOwnName('potla pranay', holder), isTrue);
+      // Someone else who shares one name is not.
+      expect(isOwnName('POTLA RAJ KIRAN', holder), isTrue,
+          reason: 'shares two words — a family member, still not spending');
+      expect(isOwnName('Mohammad Muskan Sult', holder), isFalse);
+      expect(isOwnName('ZOMATO LIMITED', holder), isFalse);
+      expect(isOwnName('anyone', ''), isFalse);
+    });
+
+    test('a person gets no category rather than a guessed one', () async {
+      final result = await categoriseMerchant(
+        merchant: 'Mohammad Muskan Sult',
+        categories: categories,
+        backend: LocalAiBackend.taracore,
+        accountHolderName: 'POTLA PRANAY KIRAN',
+      );
+      // No model call, no category, nothing to confirm.
+      expect(result.category, isNull);
+      expect(result.byModel, isNull);
+      expect(result.needsConfirming, isFalse);
+    });
+
+    test('a keyword match on a person still stands', () async {
+      // "Salary from mom" would hit the Salary keyword; the guard must not
+      // throw away a match the keyword list is confident about.
+      final result = await categoriseMerchant(
+        merchant: 'monthly salary',
+        categories: categories,
+        backend: null,
+        accountHolderName: 'POTLA PRANAY KIRAN',
+      );
+      expect(result.category?.name, 'Salary');
+    });
+  });
+
   group('trusting a category', () {
     test('with no engine, a keyword match stands on its own', () async {
       // It is the more accurate of the two methods, so with nothing to check it

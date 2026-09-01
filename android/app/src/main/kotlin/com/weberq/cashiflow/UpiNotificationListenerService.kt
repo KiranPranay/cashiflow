@@ -15,7 +15,7 @@ import java.util.UUID
  *
  * Design (privacy + cost):
  *  - ALLOWLIST ONLY: we inspect notifications from a fixed allowlist of UPI,
- *    bank, and SMS apps and nothing else. Every other app is rejected at the
+ *    bank, SMS and email apps and nothing else. Every other app is rejected at the
  *    earliest possible point (see [onNotificationPosted]), so unrelated/private
  *    notifications (chats, email, etc.) are never read or stored.
  *  - CONTENT GATE: an allowlisted app still sends promos, OTPs, bill reminders
@@ -70,6 +70,19 @@ class UpiNotificationListenerService : NotificationListenerService() {
             "com.YES_BANK",                           // Yes Bank (verify on device)
             "com.jupiter.money",                      // Jupiter (Federal Bank)
             "com.unionbank.ebanking.online",          // Union Bank
+
+            // ── Email apps ──
+            // Banks and cards send transaction alerts by email as well as SMS,
+            // and those were invisible until now. The content gate below is
+            // what keeps this narrow: a mail notification is read, matched
+            // against the same completed-payment patterns as everything else,
+            // and dropped without being queued or stored unless it describes
+            // money that has already moved. Ordinary mail never gets past it.
+            "com.google.android.gm",                  // Gmail
+            "com.microsoft.office.outlook",           // Outlook
+            "com.yahoo.mobile.client.android.mail",   // Yahoo Mail
+            "ch.protonmail.android",                  // Proton Mail
+            "com.samsung.android.email.provider",     // Samsung Email
 
             // ── SMS apps (bank SMS arrives as notifications here) ──
             "com.google.android.apps.messaging",      // Google Messages

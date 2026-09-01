@@ -169,6 +169,7 @@ Future<void> screenQueuedNotifications() async {
       categories: context.categories,
       backend: context.backend,
       timeout: kBackgroundTimeout,
+      accountHolderName: context.accountHolderName,
     );
 
     await backgroundChannel.invokeMethod('updateQueueItem', {

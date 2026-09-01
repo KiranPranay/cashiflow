@@ -202,6 +202,7 @@ class NotificationService {
         merchant: merchant,
         categories: categories,
         backend: backend,
+        accountHolderName: settings?.accountHolderName?.trim() ?? '',
       );
     }
 
@@ -420,8 +421,15 @@ class NotificationService {
     for (final a in accounts) {
       if (a.id == 'unknown_bank' || a.name == 'Unknown Bank') return a;
     }
-    final unknown =
-        AccountModel(id: 'unknown_bank', name: 'Unknown Bank', balance: 0, type: 'Bank');
+    // openingBalance stays 0: this is a parking place for captures whose
+    // account could not be worked out, not somewhere the user holds money.
+    final unknown = AccountModel(
+      id: 'unknown_bank',
+      name: 'Unknown Bank',
+      balance: 0,
+      type: 'Bank',
+      openingBalance: 0,
+    );
     await _accountRepo.addAccount(unknown);
     return unknown;
   }

@@ -143,6 +143,53 @@ void main() {
       expect(statedBalanceIn('Sent Rs.70.00 from Kotak Bank A/c X0000'), isNull);
     });
 
+    test('accepts a bank alert that arrived by email', () {
+      // Banks send the same alerts by mail as by SMS, and those were invisible
+      // until email apps were allowlisted. The shape differs — sender in the
+      // title, the alert in the body — but the money words are the same.
+      final r = screenNotification('Kotak Bank Alerts',
+          'Dear Customer, INR 1,250.00 has been debited from your A/c XX9198 on '
+          '01-09-26 towards SWIGGY. Not you? Call us.');
+      expect(r.verdict, ScreenVerdict.transaction);
+      expect(r.amount, 1250.0);
+      expect(r.type, 'Expense');
+    });
+
+    test('ordinary mail is rejected outright, not merely left undecided', () {
+      // Undecided is not good enough any more: nothing downstream vetoes an
+      // ambiguous item, so anything not rejected here becomes a transaction.
+      // A shipping mail naming a price used to land in the inbox as a payment.
+      for (final mail in [
+        ['Your Amazon order', 'Your order of Rs.499 has shipped and will arrive Tuesday.'],
+        ['Amazon.in', 'Your order of Rs.1,299 is out for delivery.'],
+        ['Swiggy', 'Order placed. Rs.320 — track your order here.'],
+        ['Netflix', 'Your monthly statement is ready to view.'],
+        ['Zomato', 'Invoice for Rs.450 is attached.'],
+      ]) {
+        expect(screenNotification(mail[0], mail[1]).verdict, ScreenVerdict.rejected,
+            reason: mail[1]);
+      }
+    });
+
+    test('a real bank alert survives the order-and-delivery vetoes', () {
+      // The new vetoes must not swallow genuine debits that mention a shop.
+      final r = screenNotification('Kotak Bank Alerts',
+          'INR 1250.00 has been debited from your A/c XX9198 towards SWIGGY '
+          'INSTAMART. UPI Ref 950000111222.');
+      expect(r.verdict, ScreenVerdict.transaction);
+      expect(r.merchant, contains('SWIGGY'));
+    });
+
+    test('reads the counterparty out of the phrasings banks use in email', () {
+      String payee(String text) => screenNotification('Bank', text).merchant;
+      expect(payee('INR 500.00 debited towards APOLLO PHARMACY on 01-09-26.'),
+          contains('APOLLO'));
+      expect(payee('Rs.66.43 spent at K459 KFC MOOSAPET on 29-08-26.'),
+          contains('KFC'));
+      expect(payee('Sent Rs.70.00 from Kotak A/c to PVR INOX Limited on 29-08-26.'),
+          contains('PVR'));
+    });
+
     test('fingerprints identical re-posts identically', () {
       const a = 'Noice : FLAT Rs.50 OFF\nWhat a NOICE treat!';
       const b = 'Noice : FLAT Rs.50 OFF   What a NOICE treat!';

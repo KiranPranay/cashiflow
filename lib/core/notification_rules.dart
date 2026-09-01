@@ -113,6 +113,22 @@ final List<RegExp> kVetoPatterns = [
   RegExp(r'\binvest\b', caseSensitive: false),
   RegExp(r'\binsurance\b', caseSensitive: false),
 
+  // ── Orders and deliveries ──
+  // An order confirmation or a shipping update names a price without any money
+  // having moved on the user's account — the payment, if there was one, arrives
+  // as its own alert. These only became reachable once email was allowlisted.
+  RegExp(r'\bhas shipped\b', caseSensitive: false),
+  RegExp(r'\bhas been shipped\b', caseSensitive: false),
+  RegExp(r'\bout for delivery\b', caseSensitive: false),
+  RegExp(r'\bwill arrive\b', caseSensitive: false),
+  RegExp(r'\barriving\b', caseSensitive: false),
+  RegExp(r'\bhas been delivered\b', caseSensitive: false),
+  RegExp(r'\btrack your\b', caseSensitive: false),
+  RegExp(r'\byour order\b', caseSensitive: false),
+  RegExp(r'\border (?:placed|confirmed|shipped|id)\b', caseSensitive: false),
+  RegExp(r'\binvoice\b', caseSensitive: false),
+  RegExp(r'\bbooking (?:confirmed|id)\b', caseSensitive: false),
+
   // ── Statements and other purely informational messages ──
   RegExp(r'\bfund bal\b', caseSensitive: false),
   RegExp(r'\bsecurities bal\b', caseSensitive: false),
@@ -138,10 +154,14 @@ final RegExp kAccountTailRe = RegExp(
   caseSensitive: false,
 );
 
-/// Counterparty after "to"/"from", stopping before dates, refs and boilerplate.
+/// Counterparty, stopping before dates, refs and boilerplate.
+///
+/// "to" and "from" cover SMS. Bank emails phrase it differently — "towards
+/// SWIGGY", "at K459 KFC", "in favour of ..." — and without those the merchant
+/// came through empty and the transaction read as "Unknown Transfer".
 final RegExp kCounterpartyRe = RegExp(
-  r'\b(?:to|from)\s+([A-Za-z0-9&.\s]{2,40}?)'
-  r'(?=\s+on\s+\d|\s+is\s|\s*\.|\s*,|\s+UPI|\s+Ref|\s+using|\s*$)',
+  r'\b(?:towards|in favour of|to|from|at)\s+([A-Za-z0-9&.\s]{2,40}?)'
+  r'(?=\s+on\s+\d|\s+is\s|\s*\.|\s*,|\s+UPI|\s+Ref|\s+using|\s+dated|\s*$)',
   caseSensitive: false,
 );
 

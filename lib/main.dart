@@ -102,6 +102,30 @@ void main() async {
     await prefs.setBool('opening_balance_backsolved', true);
   }
 
+  // REPAIR: "Unknown Bank" is a placeholder the app creates to park a capture
+  // whose account it could not work out. The user never held money in it, so it
+  // must never carry an opening balance — its balance is only ever the sum of
+  // whatever is parked there.
+  //
+  // The back-solve above could give it one. It ran while a capture sat on the
+  // placeholder, solved `opening = stored - ledger`, and left a negative
+  // opening behind; when that capture was later moved or deleted there was
+  // nothing to cancel it, and the account showed a balance with no transactions
+  // inside it. Forced to zero on every launch, since there is no case where a
+  // non-zero value here is right.
+  try {
+    final accountBox = Hive.box<AccountModel>('accounts');
+    final placeholder = accountBox.get('unknown_bank');
+    if (placeholder != null && placeholder.openingBalance != 0) {
+      await accountBox.put(
+        'unknown_bank',
+        placeholder.copyWith(openingBalance: 0, openingBalanceDate: null),
+      );
+    }
+  } catch (e) {
+    print('Could not reset the placeholder account: $e');
+  }
+
   runApp(
     const ProviderScope(
       child: CashiFlowApp(),
