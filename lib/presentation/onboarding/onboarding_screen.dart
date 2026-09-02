@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
@@ -52,11 +53,11 @@ class _AccountRow {
       id: id,
       name: name.text.trim(),
       type: type,
-      // Credit used is carried as a negative balance.
-      balance: type == 'Credit' ? -bal.abs() : bal,
+      // A card's debt is carried as a negative balance.
+      balance: openingBalanceFromInput(type, bal),
       // The figure entered here is the account's balance before any
       // transaction; everything shown later is derived from it.
-      openingBalance: type == 'Credit' ? -bal.abs() : bal,
+      openingBalance: openingBalanceFromInput(type, bal),
       openingBalanceDate: DateTime.now(),
       creditLimit: limit,
       iconName: type == 'Credit' ? 'credit_card' : 'account_balance',

@@ -169,6 +169,47 @@ void main() async {
     await prefs.setBool('transfer_pairs_merged', true);
   }
 
+  // REPAIR: card opening balances entered before the sign was handled.
+  //
+  // A card holds what is owed as a negative number, which is what keeps the
+  // ledger arithmetic identical for every kind of account. The statement's
+  // opening-balance editor did not apply that, so a user typing what they owe
+  // stored it positive — which now reads as the card being in credit by that
+  // amount. Any positive opening on a card is that mistake: it is normalised
+  // once, and from here both the editor and the account forms go through
+  // openingBalanceFromInput.
+  if (!(prefs.getBool('credit_opening_and_limit_fixed') ?? false)) {
+    try {
+      final accountBox = Hive.box<AccountModel>('accounts');
+      for (final account in accountBox.values.toList()) {
+        if (account.type != 'Credit') continue;
+
+        final owed = account.openingBalance.abs();
+        // The add-account form used to invent a limit of twice the outstanding
+        // rather than asking for one. That figure is not a limit and must not
+        // be shown as "how much is left" — it can only have come from the
+        // formula, so it is cleared and the card simply shows no limit until
+        // the user sets a real one.
+        final invented = account.creditLimit > 0 &&
+            (account.creditLimit - owed * 2).abs() < 0.01;
+
+        final needsSignFix = account.openingBalance > 0;
+        if (!needsSignFix && !invented) continue;
+
+        await accountBox.put(
+          account.id,
+          account.copyWith(
+            openingBalance: needsSignFix ? -account.openingBalance : account.openingBalance,
+            creditLimit: invented ? 0 : account.creditLimit,
+          ),
+        );
+      }
+    } catch (e) {
+      print('Could not normalise card opening balances: $e');
+    }
+    await prefs.setBool('credit_opening_and_limit_fixed', true);
+  }
+
   // REPAIR: "Unknown Bank" is a placeholder the app creates to park a capture
   // whose account it could not work out. The user never held money in it, so it
   // must never carry an opening balance — its balance is only ever the sum of

@@ -79,6 +79,7 @@ class _StatementState extends ConsumerState<_Statement> {
   @override
   Widget build(BuildContext context) {
     final ledger = buildLedger(account, transactions);
+    final isCredit = isCreditAccount(account);
     final rows = buildStatementRows(
       ledger: ledger,
       openingBalance: account.openingBalance,
@@ -94,8 +95,10 @@ class _StatementState extends ConsumerState<_Statement> {
           _BalanceHeader(
             account: account,
             current: current,
-            isCredit: account.type == 'Credit',
+            isCredit: isCredit,
             entryCount: ledger.length,
+            available: availableCreditOn(account, transactions),
+            utilisation: creditUtilisationOf(account, transactions),
             onEditOpening: _editOpeningBalance,
           ),
           Expanded(
@@ -248,30 +251,40 @@ class _StatementState extends ConsumerState<_Statement> {
   }
 
   Future<void> _editOpeningBalance() async {
-    final controller =
-        TextEditingController(text: account.openingBalance.toStringAsFixed(2));
+    final isCredit = isCreditAccount(account);
+    // Cards are held as a debt but read and written as an amount owed, so the
+    // field shows a positive figure and the sign is put back on save.
+    final controller = TextEditingController(
+        text: (isCredit ? -account.openingBalance : account.openingBalance)
+            .toStringAsFixed(2));
     final entered = await showDialog<double>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Starting balance'),
+        title: Text(isCredit ? 'Starting amount owed' : 'Starting balance'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'How much was in this account before the oldest item in this '
-              'list. Everything here is added up from this number, so changing '
-              'it updates the whole list. Any fixes you made to match your bank '
-              'stay exactly as they are.',
-              style: TextStyle(fontSize: 12),
+            Text(
+              isCredit
+                  ? 'How much you owed on this card before the oldest item in '
+                      'this list. Everything here is added up from it, so '
+                      'changing it updates the whole list. Any fixes you made '
+                      'to match your statement stay exactly as they are.'
+                  : 'How much was in this account before the oldest item in '
+                      'this list. Everything here is added up from this number, '
+                      'so changing it updates the whole list. Any fixes you '
+                      'made to match your bank stay exactly as they are.',
+              style: const TextStyle(fontSize: 12),
             ),
             const SizedBox(height: 16),
             TextField(
               controller: controller,
               autofocus: true,
               keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
-              decoration:
-                  const InputDecoration(prefixText: '₹', labelText: 'Starting balance'),
+              decoration: InputDecoration(
+                  prefixText: '₹',
+                  labelText: isCredit ? 'Amount owed' : 'Starting balance'),
             ),
           ],
         ),
@@ -287,13 +300,15 @@ class _StatementState extends ConsumerState<_Statement> {
     );
 
     if (entered == null) return;
-    if ((entered - account.openingBalance).abs() < 0.005) return;
+    // Back to the ledger's convention: a card holds what is owed as a negative.
+    final stored = openingBalanceFromInput(account.type, entered);
+    if ((stored - account.openingBalance).abs() < 0.005) return;
 
     // A fix means "my bank showed X on this date". Moving the starting balance
     // shifts everything after it, so each fix is worked out again to keep that
     // promise.
     final targets = adjustmentTargets(account, transactions);
-    final updated = account.copyWith(openingBalance: entered);
+    final updated = account.copyWith(openingBalance: stored);
     final repinned =
         repinAdjustments(account: updated, all: transactions, targets: targets);
 
@@ -322,6 +337,14 @@ class _BalanceHeader extends StatelessWidget {
   final double current;
   final bool isCredit;
   final int entryCount;
+
+  /// Limit less what is owed, or null when this is not a card or has no limit
+  /// recorded. "Unknown" and "nothing left" must not look the same.
+  final double? available;
+
+  /// Share of the limit in use, 0..1, or null when there is no limit.
+  final double? utilisation;
+
   final VoidCallback onEditOpening;
 
   const _BalanceHeader({
@@ -329,6 +352,8 @@ class _BalanceHeader extends StatelessWidget {
     required this.current,
     required this.isCredit,
     required this.entryCount,
+    required this.available,
+    required this.utilisation,
     required this.onEditOpening,
   });
 
@@ -359,14 +384,36 @@ class _BalanceHeader extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            formatMoney(current),
+            // A card is held as a debt and shown as an amount owed, so the sign
+            // is flipped here rather than anywhere the ledger can see it.
+            formatMoney(isCredit ? -current : current),
             style: TextStyle(
               fontSize: 32,
               fontWeight: FontWeight.w800,
               letterSpacing: -0.5,
-              color: current < 0 ? scheme.error : null,
+              color: (isCredit ? -current : current) < 0 ? scheme.error : null,
             ),
           ),
+          if (isCredit && available != null) ...[
+            const SizedBox(height: 10),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: (utilisation ?? 0).clamp(0.0, 1.0),
+                minHeight: 6,
+                backgroundColor: scheme.onSurface.withValues(alpha: 0.12),
+                // Nearly maxed out is worth noticing without being alarming.
+                color: (utilisation ?? 0) > 0.8 ? scheme.error : scheme.primary,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${formatMoney(available!)} left of '
+              '${formatMoney(account.creditLimit)}',
+              style: TextStyle(
+                  fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.7)),
+            ),
+          ],
           const SizedBox(height: 6),
           InkWell(
             onTap: onEditOpening,
@@ -374,7 +421,9 @@ class _BalanceHeader extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'Started at ${formatMoney(account.openingBalance)} · '
+                  'Started at '
+                  '${formatMoney(isCredit ? -account.openingBalance : account.openingBalance)}'
+                  ' · '
                   '$entryCount ${entryCount == 1 ? 'item' : 'items'}',
                   style:
                       TextStyle(fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.6)),

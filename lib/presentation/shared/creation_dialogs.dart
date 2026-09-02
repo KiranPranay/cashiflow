@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+
+import 'package:cashi_flow/domain/balance.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
@@ -8,6 +10,7 @@ import 'package:cashi_flow/domain/providers/category_providers.dart';
 Future<void> showAddAccountDialog(BuildContext context, WidgetRef ref) async {
   final nameCtrl = TextEditingController();
   final balCtrl = TextEditingController();
+  final limitCtrl = TextEditingController();
   String type = 'Bank';
   
   await showDialog(
@@ -25,7 +28,24 @@ Future<void> showAddAccountDialog(BuildContext context, WidgetRef ref) async {
               decoration: const InputDecoration(labelText: 'Type'),
             ),
             TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Account Name')),
-            TextField(controller: balCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Current Balance / Bill')),
+            TextField(
+              controller: balCtrl,
+              keyboardType: TextInputType.number,
+              decoration: InputDecoration(
+                prefixText: '₹',
+                labelText: type == 'Credit' ? 'How much you owe now' : 'Current balance',
+              ),
+            ),
+            if (type == 'Credit')
+              TextField(
+                controller: limitCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  prefixText: '₹',
+                  labelText: 'Total limit',
+                  helperText: 'Used to show how much of the card is still free',
+                ),
+              ),
           ],
         ),
         actions: [
@@ -37,12 +57,16 @@ Future<void> showAddAccountDialog(BuildContext context, WidgetRef ref) async {
                 id: DateTime.now().millisecondsSinceEpoch.toString(),
                 name: nameCtrl.text,
                 type: type,
-                balance: type == 'Credit' ? -bal.abs() : bal,
+                balance: openingBalanceFromInput(type, bal),
                 // What the user typed is the balance before any transaction is
-                // applied; every figure shown is derived from it.
-                openingBalance: type == 'Credit' ? -bal.abs() : bal,
+                // applied; every figure shown is derived from it. For a card
+                // they type what they owe and it is stored as a debt.
+                openingBalance: openingBalanceFromInput(type, bal),
                 openingBalanceDate: DateTime.now(),
-                creditLimit: type == 'Credit' ? bal * 2 : 0,
+                // The real limit, not a guess. It was previously invented as
+                // twice the outstanding, which made "how much is left" fiction.
+                creditLimit:
+                    type == 'Credit' ? (double.tryParse(limitCtrl.text) ?? 0) : 0,
                 iconName: 'account_balance',
               ));
               Navigator.pop(ctx);

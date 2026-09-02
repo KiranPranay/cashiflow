@@ -142,7 +142,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             children: [
                               Text(
                                 formatMoney(
-                                  currentBalanceOf(
+                                  displayBalanceOf(
                                     acc,
                                     ref.watch(transactionsStreamProvider).value ??
                                         const <TransactionModel>[],

@@ -115,7 +115,11 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         // and the headline figure should not be the least-verified number on
         // the screen. What is waiting is disclosed underneath instead.
         final txs = transactionsAsync.value ?? const <TransactionModel>[];
+        // Cards are debts and are reported on their own line; adding them here
+        // made the headline fall when a card was used and rise when its bill
+        // was paid, which is backwards.
         final netWorth = totalBalance(accounts, txs);
+        final owed = totalOwed(accounts, txs);
         final waiting = awaitingReviewTotal(txs, accounts: accounts);
 
         double currentMonthExpenses = 0;
@@ -181,8 +185,19 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                       fontSize: 42, fontWeight: FontWeight.w800,
                       letterSpacing: -1.0,
                     )),
-                  if (waiting.abs() >= 0.01) ...[
+                  if (owed.abs() >= 0.01) ...[
                     const SizedBox(height: 8),
+                    Text(
+                      '${formatMoney(owed)} owed on cards',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                  if (waiting.abs() >= 0.01) ...[
+                    const SizedBox(height: 6),
                     Text(
                       '${formatMoney(waiting, signed: true)} found but not '
                       'checked yet',
@@ -192,9 +207,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    const SizedBox(height: 20),
-                  ] else
-                    const SizedBox(height: 48),
+                  ],
+                  SizedBox(
+                      height: (owed.abs() >= 0.01 || waiting.abs() >= 0.01) ? 20 : 48),
                   GestureDetector(
                     onTap: () => context.push('/transactions'),
                     child: const Text('See details', 
@@ -288,7 +303,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               child: Text('Accounts & Cards', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 20)),
             ),
             SizedBox(
-              height: 140,
+              // Tall enough for a card, which carries an extra "owed" line
+              // under its figure.
+              height: 156,
               child: ListView.builder(
                 scrollDirection: Axis.horizontal,
                 physics: const BouncingScrollPhysics(),
@@ -299,8 +316,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                   final acc = accounts[index];
                   return _buildAccountCard(
                     acc,
-                    currentBalanceOf(acc, ref.watch(transactionsStreamProvider).value ??
-                        const <TransactionModel>[]),
+                    displayBalanceOf(
+                        acc,
+                        ref.watch(transactionsStreamProvider).value ??
+                            const <TransactionModel>[]),
                   );
                 },
               ),
@@ -341,9 +360,18 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 style: TextStyle(
                   fontWeight: FontWeight.w800, 
                   fontSize: 18,
+                  // A card in credit is unusual and worth flagging; an ordinary
+                  // account in the red likewise.
                   color: balance < 0 ? Theme.of(context).colorScheme.error : null,
                 )
               ),
+              if (acc.type == 'Credit')
+                Text('owed',
+                    style: TextStyle(
+                      fontSize: 10,
+                      height: 1.1,
+                      color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6),
+                    )),
               const SizedBox(height: 2),
               Text('View statement',
                 style: TextStyle(
