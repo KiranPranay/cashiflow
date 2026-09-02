@@ -183,12 +183,24 @@ void main() {
   });
 
   group('timeouts', () {
-    test('foreground waits far less than background', () {
-      // A warm engine answers in well under a second; a cold one can take two
-      // minutes. The user must never wait for the cold case, but the background
-      // pass — where nobody is watching — should sit through it.
-      expect(kForegroundTimeout, lessThan(kBackgroundTimeout));
-      expect(kForegroundTimeout.inSeconds, lessThanOrEqualTo(10));
+    test('a cold start is given time to load the model', () {
+      // The budget that mattered: Tara Core unloads an idle model, so nearly
+      // every batch starts cold and a 2B takes fifteen to twenty seconds to
+      // become ready. A six-second budget timed out before the engine finished
+      // loading, so the model was never consulted while appearing to be on.
+      expect(kColdStartBudget.inSeconds, greaterThanOrEqualTo(45),
+          reason: 'must outlast loading a 2B model');
+    });
+
+    test('a warm engine is held to a much tighter budget', () {
+      // Only the first item in a batch pays for the load; if every item did,
+      // a wedged engine would stall the whole queue.
+      expect(kWarmBudget, lessThan(kColdStartBudget));
+      expect(kWarmBudget.inSeconds, lessThanOrEqualTo(20));
+    });
+
+    test('the background waits longest, since nobody is watching', () {
+      expect(kBackgroundTimeout, greaterThanOrEqualTo(kColdStartBudget));
     });
 
     test('no backend means no call and no category', () async {

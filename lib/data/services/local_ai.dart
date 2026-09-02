@@ -13,6 +13,7 @@
 /// a short multiple-choice question, which is the shape small models handle best.
 library;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// Which on-device engine to use. Absent means "rules only, no model".
@@ -67,17 +68,46 @@ class LocalAiStatus {
 
 const MethodChannel _channel = MethodChannel('com.weberq.cashiflow/localai');
 
-/// How long the app will wait for a category while the user is looking at it.
-/// Long enough for a warm engine, far too short for a cold load — deliberately.
-const Duration kForegroundTimeout = Duration(seconds: 6);
+/// What a first answer costs, including loading the model.
+///
+/// Tara Core unloads a model once it has been idle, so in practice almost every
+/// batch starts cold — a 2B model takes fifteen to twenty seconds to become
+/// ready. An earlier six-second budget meant the call always timed out before
+/// the engine had loaded, and the model was effectively never consulted at all
+/// while appearing to be switched on.
+const Duration kColdStartBudget = Duration(seconds: 75);
 
-/// With the app closed there is nobody waiting, so a cold load is worth sitting
-/// through rather than leaving the work undone.
-const Duration kBackgroundTimeout = Duration(seconds: 90);
+/// What an answer costs once the model is resident: about a second, so this is
+/// mostly a guard against a wedged engine stalling a long queue. Only the first
+/// item in a batch pays [kColdStartBudget]; the rest come back in around a
+/// second each.
+const Duration kWarmBudget = Duration(seconds: 15);
+
+/// With the app closed there is nobody waiting, so a slow answer still beats no
+/// answer.
+const Duration kBackgroundTimeout = Duration(seconds: 180);
+
+/// How long an answer keeps the engine "warm" for budgeting purposes. Tara
+/// Core's own idle unload is the thing being tracked, so this is deliberately
+/// shorter than any reasonable setting for it.
+const Duration _kWarmFor = Duration(minutes: 2);
 
 /// Talks to the native bridge. Safe to call from the UI isolate and from the
 /// headless background isolate — the channel is registered on both engines.
 class LocalAi {
+  /// When a generation last succeeded, used to tell a cold call from a warm one.
+  static DateTime? _lastAnswer;
+
+  /// The budget for the next call: generous if the model probably has to load,
+  /// tight if it answered a moment ago.
+  static Duration get _budget {
+    final last = _lastAnswer;
+    if (last == null) return kColdStartBudget;
+    return DateTime.now().difference(last) < _kWarmFor
+        ? kWarmBudget
+        : kColdStartBudget;
+  }
+
   /// What this device can run right now. Never throws.
   static Future<Map<LocalAiBackend, LocalAiStatus>> probe() async {
     try {
@@ -106,11 +136,11 @@ class LocalAi {
     required String prompt,
     int maxTokens = 24,
     double temperature = 0,
-    Duration timeout = kForegroundTimeout,
+    Duration? timeout,
     List<String>? choices,
   }) async {
     try {
-      return await _channel.invokeMethod<String>('generate', {
+      final reply = await _channel.invokeMethod<String>('generate', {
         'backend': backend.id,
         'prompt': prompt,
         'maxTokens': maxTokens,
@@ -118,8 +148,11 @@ class LocalAi {
         // Tara Core turns this into a grammar, so the reply is exactly one of
         // these strings and there is nothing to parse.
         'choices': choices,
-      }).timeout(timeout);
+      }).timeout(timeout ?? _budget);
+      _lastAnswer = DateTime.now();
+      return reply;
     } catch (e) {
+      debugPrint('On-device model did not answer: $e');
       return null;
     }
   }

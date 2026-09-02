@@ -111,7 +111,17 @@ object LocalAiBridge {
         BACKEND_AICORE to probeAiCore(context),
         BACKEND_TARACORE to probeTaraCore(context),
         "taracoreVersion" to (TaraCore.installedVersion(context) ?: ""),
+        // Shown in Settings so the user can see which model is answering.
+        "taracoreModel" to (activeTaraModel(context) ?: ""),
     )
+
+    /** The model the user has selected in Tara Core, or null. */
+    private fun activeTaraModel(context: Context): String? = try {
+        val client = obtainTaraClient(context)
+        runBlocking { withTimeout(10_000L) { client.status().activeModelId } }
+    } catch (_: Throwable) {
+        null
+    }
 
     /**
      * AICore only reveals itself by being asked to prepare. A device without Gemini
@@ -199,13 +209,26 @@ object LocalAiBridge {
         val client = obtainTaraClient(context)
         return runBlocking {
             withTimeout(GENERATE_TIMEOUT_MS) {
+                // Ask for the model the user chose in Tara Core, not whatever
+                // happens to be resident. Those differ: another app can leave a
+                // different model loaded, and after an idle unload nothing is
+                // loaded at all — in which case a null modelId has nothing to
+                // fall back on. activeModelId is the user's actual selection.
+                val active = try {
+                    client.status().activeModelId
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not read Tara Core status", e)
+                    null
+                }
                 client.chat(
                     listOf(ChatMessageParcel("user", prompt)),
                     ChatParams(
+                        modelId = active,
                         maxTokens = maxTokens,
                         temperature = temperature,
-                        // modelId stays null so whatever is already resident
-                        // answers. Naming one risks a 30-120s swap for no gain.
+                        // Loading the chosen model is worth the wait; answering
+                        // from the wrong one is not an answer.
+                        allowAutoLoad = true,
                         grammar = choices?.takeIf { it.isNotEmpty() }
                             ?.let { Constraint.oneOf(it) },
                     ),

@@ -30,6 +30,11 @@ const _notifChannel = EventChannel('com.weberq.cashiflow/notifications');
 /// inside this window counts as one payment.
 const Duration _kCrossSourceWindow = Duration(minutes: 6);
 
+/// One transfer between the user's own accounts is announced twice: the bank
+/// says money left, the wallet or the other bank says money arrived. The two
+/// land seconds apart and describe the same movement.
+const Duration _kTransferPairWindow = Duration(minutes: 10);
+
 /// How far back to look for an identical re-post of the same notification.
 const Duration _kFingerprintWindow = Duration(hours: 48);
 
@@ -306,6 +311,21 @@ class NotificationService {
       return true;
     }
 
+    // Before recording this as its own transaction, see whether it is the other
+    // half of one already captured — money leaving one of the user's accounts
+    // and arriving in another is one transfer, not two payments.
+    if (account != null &&
+        (type == 'Income' || type == 'Expense') &&
+        await _pairWithOppositeLeg(
+          amount: amount,
+          type: type,
+          accountId: account.id,
+          timestamp: timestamp,
+          reference: reference,
+        )) {
+      return true;
+    }
+
     final resolvedAccount = account ?? await _getOrCreateUnknownAccount();
     final resolvedCategory = category ?? await _getOrCreateUnknownCategory();
 
@@ -343,6 +363,69 @@ class NotificationService {
       return false;
     }
     return true;
+  }
+
+  /// Joins this capture to the opposite half of the same transfer, if it is
+  /// already recorded, and returns true when it did.
+  ///
+  /// A transfer between two accounts the user owns arrives as two separate
+  /// notifications with opposite directions — Axis says Rs.100 left, Amazon Pay
+  /// says Rs.100 arrived. The cross-source dedupe cannot catch that pair: it
+  /// looks for the *same* direction, because it exists for one payment reported
+  /// twice by two apps. So both halves used to land as unrelated rows, each
+  /// asking to be reviewed, and the money looked like it had been both spent
+  /// and earned.
+  ///
+  /// Matching on amount and opposite direction inside a short window is enough:
+  /// two genuinely unrelated payments of exactly the same amount, in opposite
+  /// directions, on two different accounts the user owns, minutes apart, is not
+  /// a realistic coincidence — and the result still goes to the review inbox.
+  Future<bool> _pairWithOppositeLeg({
+    required double amount,
+    required String type,
+    required String accountId,
+    required DateTime timestamp,
+    required String? reference,
+  }) async {
+    final wanted = type == 'Expense' ? 'Income' : 'Expense';
+    final all = await _repo.getAllTransactions();
+
+    for (final other in all) {
+      if (other.type != wanted) continue;
+      if ((other.amount - amount).abs() > 0.01) continue;
+      if (other.accountId == accountId) continue;
+      // Only pair captures still in the ledger as plain one-sided rows; a
+      // transfer the user has already built by hand must not be touched.
+      if (other.destinationAccountId != null) continue;
+      if (other.accountId == 'unknown_bank') continue;
+      if (timestamp.difference(other.timestamp).abs() > _kTransferPairWindow) continue;
+
+      final from = type == 'Expense' ? accountId : other.accountId;
+      final to = type == 'Expense' ? other.accountId : accountId;
+
+      // Built rather than copyWith'd: copyWith reads null as "keep what is
+      // there", so it cannot clear the category, and a transfer between your
+      // own accounts is not spending and must not keep one.
+      await _repo.updateTransaction(TransactionModel(
+        id: other.id,
+        amount: other.amount,
+        timestamp: other.timestamp,
+        title: 'Moved between your accounts',
+        type: 'Transfer',
+        accountId: from,
+        destinationAccountId: to,
+        categoryId: null,
+        referenceNumber: other.referenceNumber ?? reference,
+        description: 'Matched from two notifications: money left one account '
+            'and arrived in the other.',
+        status: 'needs_review',
+        rawNotificationText: other.rawNotificationText,
+        isSelfTransfer: true,
+      ));
+      print('Paired ${amount.toStringAsFixed(2)} into one transfer.');
+      return true;
+    }
+    return false;
   }
 
   /// True when this payment is already in the ledger.

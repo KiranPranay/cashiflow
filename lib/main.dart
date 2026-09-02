@@ -102,6 +102,73 @@ void main() async {
     await prefs.setBool('opening_balance_backsolved', true);
   }
 
+  // REPAIR: captures taken before transfer pairing existed.
+  //
+  // A transfer between two of the user's own accounts is announced twice, once
+  // by each side, and until now both halves were recorded as separate rows —
+  // the same money showing up as both spending and income, asking to be
+  // reviewed twice. New captures are paired as they arrive; this joins the ones
+  // already sitting in the ledger.
+  //
+  // Deliberately narrow: only rows still awaiting review are touched, so
+  // anything the user has already confirmed or edited by hand is left exactly
+  // as they left it.
+  if (!(prefs.getBool('transfer_pairs_merged') ?? false)) {
+    try {
+      final txBox = Hive.box<TransactionModel>('transactions_v2');
+      final unreviewed = txBox.values
+          .where((t) =>
+              t.status == 'needs_review' &&
+              t.destinationAccountId == null &&
+              t.accountId != 'unknown_bank' &&
+              (t.type == 'Income' || t.type == 'Expense'))
+          .toList()
+        ..sort((a, b) => a.timestamp.compareTo(b.timestamp));
+
+      final consumed = <String>{};
+      for (final left in unreviewed) {
+        if (consumed.contains(left.id)) continue;
+        for (final right in unreviewed) {
+          if (right.id == left.id || consumed.contains(right.id)) continue;
+          if (right.type == left.type) continue;
+          if ((right.amount - left.amount).abs() > 0.01) continue;
+          if (right.accountId == left.accountId) continue;
+          if (left.timestamp.difference(right.timestamp).abs() >
+              const Duration(minutes: 10)) {
+            continue;
+          }
+
+          final out = left.type == 'Expense' ? left : right;
+          final into = left.type == 'Expense' ? right : left;
+          await txBox.put(
+            out.id,
+            TransactionModel(
+              id: out.id,
+              amount: out.amount,
+              timestamp: out.timestamp,
+              title: 'Moved between your accounts',
+              type: 'Transfer',
+              accountId: out.accountId,
+              destinationAccountId: into.accountId,
+              categoryId: null,
+              referenceNumber: out.referenceNumber ?? into.referenceNumber,
+              description: 'Joined from two notifications recorded separately.',
+              status: 'needs_review',
+              rawNotificationText: out.rawNotificationText,
+              isSelfTransfer: true,
+            ),
+          );
+          await txBox.delete(into.id);
+          consumed..add(left.id)..add(right.id);
+          break;
+        }
+      }
+    } catch (e) {
+      print('Could not join existing transfer pairs: $e');
+    }
+    await prefs.setBool('transfer_pairs_merged', true);
+  }
+
   // REPAIR: "Unknown Bank" is a placeholder the app creates to park a capture
   // whose account it could not work out. The user never held money in it, so it
   // must never carry an opening balance — its balance is only ever the sum of

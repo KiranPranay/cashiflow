@@ -7,6 +7,8 @@
 /// was the only form that produced usable answers, so that is what is sent.
 library;
 
+import 'package:flutter/foundation.dart';
+
 import 'package:cashi_flow/data/services/local_ai.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 
@@ -200,7 +202,7 @@ Future<CategorySuggestion> categoriseMerchant({
   required String merchant,
   required List<CategoryModel> categories,
   LocalAiBackend? backend,
-  Duration timeout = kForegroundTimeout,
+  Duration? timeout,
   String accountHolderName = '',
 }) async {
   final trimmed = merchant.trim();
@@ -239,6 +241,11 @@ Future<CategorySuggestion> categoriseMerchant({
     choices: [...choices.map((c) => c.name), kNoCategoryChoice],
   );
   final byModel = matchCategoryReply(reply, choices);
+  // The single most useful line when a category comes out wrong or empty: what
+  // the model was asked about, what it said, and whether that mapped to
+  // anything. Without it a bad answer and no answer look identical.
+  debugPrint('Category for "$trimmed": model said ${reply == null ? "nothing" : '"$reply"'} '
+      '-> ${byModel?.name ?? "no match"}; keywords -> ${byKeyword?.name ?? "none"}');
 
   // Agreement: file it. One-sided or contradictory: keep the more accurate
   // answer but mark it for confirmation.
