@@ -135,8 +135,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       children: [
                         ...accounts.map((acc) => ListTile(
                           contentPadding: const EdgeInsets.symmetric(horizontal: 32),
-                          title: Text(acc.name),
-                          subtitle: Text(acc.type),
+                          title: Text(acc.name.trim()),
+                          subtitle: Text(acc.type == 'Credit'
+                              ? '${acc.type} · tap to edit'
+                              : '${acc.type} · tap to edit'),
+                          // Anything typed can be mistyped: a name, a type, an
+                          // opening balance, a card's limit. Tapping the row
+                          // opens all of them rather than leaving delete as the
+                          // only way to correct a mistake.
+                          onTap: () => showEditAccountDialog(context, ref, acc),
                           trailing: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [

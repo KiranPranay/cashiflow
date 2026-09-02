@@ -169,45 +169,41 @@ void main() async {
     await prefs.setBool('transfer_pairs_merged', true);
   }
 
-  // REPAIR: card opening balances entered before the sign was handled.
+  // REPAIR: undo a wrong reading of what a card's balance means.
   //
-  // A card holds what is owed as a negative number, which is what keeps the
-  // ledger arithmetic identical for every kind of account. The statement's
-  // opening-balance editor did not apply that, so a user typing what they owe
-  // stored it positive — which now reads as the card being in credit by that
-  // amount. Any positive opening on a card is that mistake: it is normalised
-  // once, and from here both the editor and the account forms go through
-  // openingBalanceFromInput.
-  if (!(prefs.getBool('credit_opening_and_limit_fixed') ?? false)) {
+  // A card's balance is the credit it has left; the debt is the gap between
+  // that and the limit. An earlier build read the balance as the debt itself
+  // and negated it on the way in, so a card with 84.39 of headroom was stored
+  // as -84.39 and shown as being 84.39 in credit. Nothing else writes a
+  // negative opening to a card, so any negative one is that mistake.
+  if (!(prefs.getBool('credit_balance_meaning_fixed') ?? false)) {
     try {
       final accountBox = Hive.box<AccountModel>('accounts');
       for (final account in accountBox.values.toList()) {
         if (account.type != 'Credit') continue;
 
-        final owed = account.openingBalance.abs();
-        // The add-account form used to invent a limit of twice the outstanding
-        // rather than asking for one. That figure is not a limit and must not
-        // be shown as "how much is left" — it can only have come from the
-        // formula, so it is cleared and the card simply shows no limit until
-        // the user sets a real one.
+        // The add-account form used to invent a limit of twice the balance
+        // rather than asking. That is not a limit and must not drive a debt
+        // figure, so a limit matching the formula exactly is cleared.
+        final magnitude = account.openingBalance.abs();
         final invented = account.creditLimit > 0 &&
-            (account.creditLimit - owed * 2).abs() < 0.01;
+            (account.creditLimit - magnitude * 2).abs() < 0.01;
 
-        final needsSignFix = account.openingBalance > 0;
-        if (!needsSignFix && !invented) continue;
+        final wronglyNegated = account.openingBalance < 0;
+        if (!wronglyNegated && !invented) continue;
 
         await accountBox.put(
           account.id,
           account.copyWith(
-            openingBalance: needsSignFix ? -account.openingBalance : account.openingBalance,
+            openingBalance: wronglyNegated ? magnitude : account.openingBalance,
             creditLimit: invented ? 0 : account.creditLimit,
           ),
         );
       }
     } catch (e) {
-      print('Could not normalise card opening balances: $e');
+      print('Could not correct card balances: $e');
     }
-    await prefs.setBool('credit_opening_and_limit_fixed', true);
+    await prefs.setBool('credit_balance_meaning_fixed', true);
   }
 
   // REPAIR: "Unknown Bank" is a placeholder the app creates to park a capture

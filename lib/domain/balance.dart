@@ -133,15 +133,14 @@ double balanceOfAsAt(
   return balance;
 }
 
-/// A card is money owed, not money held. Everything else is spendable.
+/// A card's balance is credit still available to spend, not money held.
 bool isCreditAccount(AccountModel a) => a.type == 'Credit';
 
 /// Money the user actually has: banks, wallets and cash, never cards.
 ///
-/// A card's balance is a debt. Adding it to the others produced a headline
-/// figure that fell when a card was used and rose when its bill was paid, which
-/// is backwards — paying a bill leaves you with less money, not more. Cards are
-/// reported separately by [totalOwed].
+/// A card's balance is headroom on someone else's money. Adding it to the
+/// others inflated the figure by the size of the card's unused limit, which is
+/// not money the user owns.
 double totalBalance(
   Iterable<AccountModel> accounts,
   Iterable<TransactionModel> all,
@@ -150,56 +149,52 @@ double totalBalance(
         .where((a) => !isCreditAccount(a))
         .fold<double>(0, (sum, a) => sum + currentBalanceOf(a, all));
 
-/// What is owed across all cards, as a positive number.
+/// What is still free to spend on [account], which for a card is simply its
+/// balance. Null for anything that is not a card.
+double? availableCreditOn(AccountModel account, Iterable<TransactionModel> all) =>
+    isCreditAccount(account) ? currentBalanceOf(account, all) : null;
+
+/// What is owed on a card: the limit less the credit still available.
 ///
-/// Card balances are held negative — spending makes the balance more negative,
-/// paying the bill brings it back toward zero — because that is what keeps the
-/// ledger arithmetic the same for every kind of account. Owing money is easier
-/// to read as a positive figure, so the sign is flipped here, once, at the edge.
+/// This is the figure the user is liable for, and it is a *derived* one. The
+/// balance falls as the card is used and rises again when the bill is paid, so
+/// the ledger arithmetic is the same as every other account and needs no
+/// special case — the debt is the gap between the limit and what is left.
+///
+/// Null when no limit is recorded: without one the debt is genuinely unknown,
+/// and showing zero would claim the card is paid off.
+double? owedOn(AccountModel account, Iterable<TransactionModel> all) {
+  if (!isCreditAccount(account) || account.creditLimit <= 0) return null;
+  return account.creditLimit - currentBalanceOf(account, all);
+}
+
+/// Total owed across every card whose limit is known.
 double totalOwed(
   Iterable<AccountModel> accounts,
   Iterable<TransactionModel> all,
 ) =>
-    accounts
-        .where(isCreditAccount)
-        .fold<double>(0, (sum, a) => sum - currentBalanceOf(a, all));
+    accounts.fold<double>(0, (sum, a) => sum + (owedOn(a, all) ?? 0));
 
-/// The figure to put on screen for [account]: what is held, or for a card what
-/// is owed, both as positive numbers in the ordinary case.
-double displayBalanceOf(AccountModel account, Iterable<TransactionModel> all) {
-  final balance = currentBalanceOf(account, all);
-  return isCreditAccount(account) ? -balance : balance;
-}
-
-/// What is still available to spend on [account]: its limit less what is owed.
-///
-/// Null for anything that is not a card, and for a card with no limit recorded —
-/// "unknown" and "zero available" are very different things and must not be
-/// shown the same way.
-double? availableCreditOn(AccountModel account, Iterable<TransactionModel> all) {
-  if (!isCreditAccount(account) || account.creditLimit <= 0) return null;
-  return account.creditLimit - owedOn(account, all);
-}
-
-/// What is owed on [account] right now, as a positive number.
-double owedOn(AccountModel account, Iterable<TransactionModel> all) =>
-    -currentBalanceOf(account, all);
-
-/// How much of the limit is in use, 0..1, or null when there is no limit to
-/// measure against. Kept here rather than in a widget because it is a figure
-/// worth reporting on, not only drawing.
+/// Share of the limit in use, 0..1, or null when there is no limit to measure
+/// against. Kept here rather than in a widget because it is a figure worth
+/// reporting on, not only drawing.
 double? creditUtilisationOf(AccountModel account, Iterable<TransactionModel> all) {
-  if (!isCreditAccount(account) || account.creditLimit <= 0) return null;
-  return owedOn(account, all) / account.creditLimit;
+  final owed = owedOn(account, all);
+  if (owed == null) return null;
+  return owed / account.creditLimit;
 }
 
-/// How a card's opening balance is stored, given what the user typed.
+/// The figure to put on screen for [account]. A card shows the credit it has
+/// left, which is what its balance already is, so nothing is flipped anywhere.
+double displayBalanceOf(AccountModel account, Iterable<TransactionModel> all) =>
+    currentBalanceOf(account, all);
+
+/// How an opening balance is stored, given what the user typed.
 ///
-/// People enter what they owe as a positive number; the ledger needs it
-/// negative. Doing the flip in one named place stops the two conventions
-/// meeting in the middle of a form.
-double openingBalanceFromInput(String accountType, double entered) =>
-    accountType == 'Credit' ? -entered.abs() : entered;
+/// Nothing is transformed: for a card the user enters the credit they had left,
+/// which is exactly what the ledger holds. This exists as a named seam so that
+/// every form goes through one place if that ever stops being true.
+double openingBalanceFromInput(String accountType, double entered) => entered;
 
 /// One line of an account statement: a transaction and the balance left after
 /// it was applied.

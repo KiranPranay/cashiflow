@@ -97,7 +97,7 @@ class _StatementState extends ConsumerState<_Statement> {
             current: current,
             isCredit: isCredit,
             entryCount: ledger.length,
-            available: availableCreditOn(account, transactions),
+            owed: owedOn(account, transactions),
             utilisation: creditUtilisationOf(account, transactions),
             onEditOpening: _editOpeningBalance,
           ),
@@ -252,23 +252,20 @@ class _StatementState extends ConsumerState<_Statement> {
 
   Future<void> _editOpeningBalance() async {
     final isCredit = isCreditAccount(account);
-    // Cards are held as a debt but read and written as an amount owed, so the
-    // field shows a positive figure and the sign is put back on save.
-    final controller = TextEditingController(
-        text: (isCredit ? -account.openingBalance : account.openingBalance)
-            .toStringAsFixed(2));
+    final controller =
+        TextEditingController(text: account.openingBalance.toStringAsFixed(2));
     final entered = await showDialog<double>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(isCredit ? 'Starting amount owed' : 'Starting balance'),
+        title: Text(isCredit ? 'Starting credit left' : 'Starting balance'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
               isCredit
-                  ? 'How much you owed on this card before the oldest item in '
-                      'this list. Everything here is added up from it, so '
+                  ? 'How much credit this card had left before the oldest item '
+                      'in this list. Everything here is added up from it, so '
                       'changing it updates the whole list. Any fixes you made '
                       'to match your statement stay exactly as they are.'
                   : 'How much was in this account before the oldest item in '
@@ -284,7 +281,7 @@ class _StatementState extends ConsumerState<_Statement> {
               keyboardType: const TextInputType.numberWithOptions(decimal: true, signed: true),
               decoration: InputDecoration(
                   prefixText: '₹',
-                  labelText: isCredit ? 'Amount owed' : 'Starting balance'),
+                  labelText: isCredit ? 'Credit left' : 'Starting balance'),
             ),
           ],
         ),
@@ -300,7 +297,6 @@ class _StatementState extends ConsumerState<_Statement> {
     );
 
     if (entered == null) return;
-    // Back to the ledger's convention: a card holds what is owed as a negative.
     final stored = openingBalanceFromInput(account.type, entered);
     if ((stored - account.openingBalance).abs() < 0.005) return;
 
@@ -338,9 +334,9 @@ class _BalanceHeader extends StatelessWidget {
   final bool isCredit;
   final int entryCount;
 
-  /// Limit less what is owed, or null when this is not a card or has no limit
-  /// recorded. "Unknown" and "nothing left" must not look the same.
-  final double? available;
+  /// What is owed on a card, or null when this is not a card or has no limit
+  /// recorded. "Unknown" and "nothing owed" must not look the same.
+  final double? owed;
 
   /// Share of the limit in use, 0..1, or null when there is no limit.
   final double? utilisation;
@@ -352,7 +348,7 @@ class _BalanceHeader extends StatelessWidget {
     required this.current,
     required this.isCredit,
     required this.entryCount,
-    required this.available,
+    required this.owed,
     required this.utilisation,
     required this.onEditOpening,
   });
@@ -376,7 +372,7 @@ class _BalanceHeader extends StatelessWidget {
               Icon(isCredit ? Icons.credit_card : Icons.account_balance_wallet,
                   color: scheme.primary, size: 22),
               const SizedBox(width: 8),
-              Text(isCredit ? 'You owe' : 'Money in this account',
+              Text(isCredit ? 'Credit left to spend' : 'Money in this account',
                   style: TextStyle(
                       color: scheme.onSurface.withValues(alpha: 0.7),
                       fontWeight: FontWeight.w600)),
@@ -384,17 +380,15 @@ class _BalanceHeader extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           Text(
-            // A card is held as a debt and shown as an amount owed, so the sign
-            // is flipped here rather than anywhere the ledger can see it.
-            formatMoney(isCredit ? -current : current),
+            formatMoney(current),
             style: TextStyle(
               fontSize: 32,
               fontWeight: FontWeight.w800,
               letterSpacing: -0.5,
-              color: (isCredit ? -current : current) < 0 ? scheme.error : null,
+              color: current < 0 ? scheme.error : null,
             ),
           ),
-          if (isCredit && available != null) ...[
+          if (isCredit && owed != null) ...[
             const SizedBox(height: 10),
             ClipRRect(
               borderRadius: BorderRadius.circular(4),
@@ -408,8 +402,8 @@ class _BalanceHeader extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              '${formatMoney(available!)} left of '
-              '${formatMoney(account.creditLimit)}',
+              '${formatMoney(owed!)} owed of '
+              '${formatMoney(account.creditLimit)} limit',
               style: TextStyle(
                   fontSize: 12, color: scheme.onSurface.withValues(alpha: 0.7)),
             ),
@@ -421,8 +415,7 @@ class _BalanceHeader extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'Started at '
-                  '${formatMoney(isCredit ? -account.openingBalance : account.openingBalance)}'
+                  'Started at ${formatMoney(account.openingBalance)}'
                   ' · '
                   '$entryCount ${entryCount == 1 ? 'item' : 'items'}',
                   style:

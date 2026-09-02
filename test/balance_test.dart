@@ -402,75 +402,77 @@ void main() {
   });
 }
 
-/// A credit card is money owed, not money held. Keeping that straight matters
-/// in two places: it must never be added to the headline balance, and it must
-/// never be shown to the user as a negative number.
+/// A credit card's balance is the credit it has left, not the debt. The debt is
+/// the gap between that and the limit — which means the ledger needs no special
+/// arithmetic: spending lowers the balance, paying the bill raises it, exactly
+/// as for any other account.
 void _creditCardTests() {
-  AccountModel card(String id, {double opening = 0}) => AccountModel(
-      id: id, name: id, type: 'Credit', balance: 0, openingBalance: opening);
+  AccountModel card(String id, {double opening = 0, double limit = 0}) =>
+      AccountModel(
+          id: id,
+          name: id,
+          type: 'Credit',
+          balance: 0,
+          openingBalance: opening,
+          creditLimit: limit);
   AccountModel bank(String id, {double opening = 0}) => AccountModel(
       id: id, name: id, type: 'Bank', balance: 0, openingBalance: opening);
 
-  TransactionModel spend(String id, String account, double amount) =>
+  TransactionModel tx(String id, String type, String account, double amount) =>
       TransactionModel(
         id: id,
         amount: amount,
         timestamp: DateTime(2026, 9, 2),
         title: id,
-        type: 'Expense',
+        type: type,
         accountId: account,
         status: 'success',
       );
 
   group('credit cards', () {
-    test('what you owe on a card stays out of what you have', () {
-      final accounts = [bank('hdfc', opening: 10000), card('visa', opening: -25000)];
-      const txs = <TransactionModel>[];
-      // The old total was 10000 + (-25000) = -15000, which read as though the
-      // user had less than nothing in the bank.
-      expect(totalBalance(accounts, txs), 10000);
-      expect(totalOwed(accounts, txs), 25000);
+    // The real card this was got wrong on: a 1,50,000 limit, nearly all of it
+    // spent, 84.39 of headroom left.
+    final axis = card('axis', opening: 84.39, limit: 150000);
+
+    test('the balance is the credit left, and the debt is the rest', () {
+      expect(currentBalanceOf(axis, const []), 84.39);
+      expect(availableCreditOn(axis, const []), 84.39);
+      expect(owedOn(axis, const [])!.toStringAsFixed(2), '149915.61');
+      expect(creditUtilisationOf(axis, const [])! > 0.999, isTrue);
     });
 
-    test('spending on a card increases what is owed, not what is held', () {
-      final accounts = [bank('hdfc', opening: 10000), card('visa', opening: -25000)];
-      final txs = [spend('t', 'visa', 3000)];
-      expect(totalBalance(accounts, txs), 10000, reason: 'the bank is untouched');
-      expect(totalOwed(accounts, txs), 28000);
+    test('paying the bill frees credit, spending it again uses it up', () {
+      // 31,000 paid off the card, then spent again — headroom returns to 84.39.
+      final paid = tx('bill', 'Income', 'axis', 31000);
+      expect(currentBalanceOf(axis, [paid]), closeTo(31084.39, 0.001));
+      expect(owedOn(axis, [paid])!, closeTo(118915.61, 0.001));
+
+      final spent = tx('spend', 'Expense', 'axis', 31000);
+      expect(currentBalanceOf(axis, [paid, spent]), closeTo(84.39, 0.001));
+      expect(owedOn(axis, [paid, spent])!, closeTo(149915.61, 0.001));
     });
 
-    test('paying the bill lowers what is owed and what is held', () {
-      final accounts = [bank('hdfc', opening: 10000), card('visa', opening: -25000)];
-      final payment = TransactionModel(
-        id: 'bill',
-        amount: 5000,
-        timestamp: DateTime(2026, 9, 2),
-        title: 'card bill',
-        type: 'Transfer',
-        accountId: 'hdfc',
-        destinationAccountId: 'visa',
-        status: 'success',
-      );
-      expect(totalBalance(accounts, [payment]), 5000);
-      expect(totalOwed(accounts, [payment]), 20000);
+    test('a card never counts as money the user has', () {
+      final accounts = [bank('hdfc', opening: 10000), axis];
+      // Not 10000 + 84.39: unused headroom on a card is not cash.
+      expect(totalBalance(accounts, const []), 10000);
+      expect(totalOwed(accounts, const [])!.toStringAsFixed(2), '149915.61');
     });
 
-    test('a card is shown as a positive amount owed', () {
-      final visa = card('visa', opening: -25000);
-      expect(currentBalanceOf(visa, const []), -25000, reason: 'stored as debt');
-      expect(displayBalanceOf(visa, const []), 25000, reason: 'shown as owed');
-      // A normal account is untouched by the flip.
-      expect(displayBalanceOf(bank('hdfc', opening: 500), const []), 500);
+    test('without a limit the debt is unknown, not zero', () {
+      // Claiming a card is paid off because nobody typed a limit would be a lie.
+      final noLimit = card('unknown', opening: 84.39);
+      expect(owedOn(noLimit, const []), isNull);
+      expect(creditUtilisationOf(noLimit, const []), isNull);
+      expect(totalOwed([noLimit], const []), 0, reason: 'nothing known to add');
     });
 
-    test('what the user types for a card is stored as debt', () {
-      // They enter what they owe; the ledger needs it negative.
-      expect(openingBalanceFromInput('Credit', 25000), -25000);
-      expect(openingBalanceFromInput('Credit', -25000), -25000,
-          reason: 'a minus sign they added themselves must not double-negate');
+    test('what the user types is what is stored', () {
+      // An earlier version negated this, which turned "84.39 of credit left"
+      // into "84.39 owed" and read as the card being in credit.
+      expect(openingBalanceFromInput('Credit', 84.39), 84.39);
       expect(openingBalanceFromInput('Bank', 500), 500);
-      expect(openingBalanceFromInput('Bank', -500), -500,
-          reason: 'a bank account really can be overdrawn');
+      expect(displayBalanceOf(axis, const []), 84.39);
     });
   });
 }

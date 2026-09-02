@@ -395,7 +395,7 @@ class _BankStep extends StatelessWidget {
                       decoration: InputDecoration(
                         prefixText: '₹',
                         labelText: row.type == 'Credit'
-                            ? 'Current Outstanding Bill'
+                            ? 'Credit left to spend'
                             : 'Current Balance',
                       ),
                     ),

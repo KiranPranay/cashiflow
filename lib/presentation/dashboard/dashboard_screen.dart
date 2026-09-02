@@ -115,9 +115,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         // and the headline figure should not be the least-verified number on
         // the screen. What is waiting is disclosed underneath instead.
         final txs = transactionsAsync.value ?? const <TransactionModel>[];
-        // Cards are debts and are reported on their own line; adding them here
-        // made the headline fall when a card was used and rise when its bill
-        // was paid, which is backwards.
+        // A card's balance is unused headroom on someone else's money, not
+        // cash the user holds, so it is excluded here and what is owed on the
+        // cards is reported on its own line.
         final netWorth = totalBalance(accounts, txs);
         final owed = totalOwed(accounts, txs);
         final waiting = awaitingReviewTotal(txs, accounts: accounts);
@@ -366,7 +366,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 )
               ),
               if (acc.type == 'Credit')
-                Text('owed',
+                Text('credit left',
                     style: TextStyle(
                       fontSize: 10,
                       height: 1.1,
