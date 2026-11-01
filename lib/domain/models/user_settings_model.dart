@@ -63,7 +63,7 @@ class UserSettingsModel extends HiveObject {
     bool clearLocalAiBackend = false,
   }) {
     return UserSettingsModel(
-      id: this.id,
+      id: id,
       expectedIncomes: expectedIncomes ?? this.expectedIncomes,
       baseBankAccountId: baseBankAccountId ?? this.baseBankAccountId,
       onboardingCompleted: onboardingCompleted ?? this.onboardingCompleted,

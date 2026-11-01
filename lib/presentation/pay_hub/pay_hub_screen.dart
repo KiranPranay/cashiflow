@@ -154,9 +154,9 @@ class _PayHubScreenState extends ConsumerState<PayHubScreen> {
             Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
-                color: AppTheme.defaultPrimary.withOpacity(0.1),
+                color: AppTheme.defaultPrimary.withValues(alpha: 0.1),
                 borderRadius: BorderRadius.circular(20),
-                border: Border.all(color: AppTheme.defaultPrimary.withOpacity(0.3)),
+                border: Border.all(color: AppTheme.defaultPrimary.withValues(alpha: 0.3)),
               ),
               child: Column(
                 children: [
@@ -308,7 +308,7 @@ class _PayHubScreenState extends ConsumerState<PayHubScreen> {
           borderRadius: BorderRadius.circular(16),
           child: Container(
             decoration: BoxDecoration(
-              color: AppTheme.surfaceColor.withOpacity(0.5),
+              color: AppTheme.surfaceColor.withValues(alpha: 0.5),
               borderRadius: BorderRadius.circular(16),
             ),
             alignment: Alignment.center,
@@ -347,9 +347,9 @@ class _AppRouteButton extends StatelessWidget {
         width: 85,
         padding: const EdgeInsets.symmetric(vertical: 16),
         decoration: BoxDecoration(
-          color: color.withOpacity(0.15),
+          color: color.withValues(alpha: 0.15),
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: color.withOpacity(0.4)),
+          border: Border.all(color: color.withValues(alpha: 0.4)),
         ),
         child: Column(
           children: [

@@ -23,7 +23,7 @@ Future<void> showAddAccountDialog(BuildContext context, WidgetRef ref) async {
           mainAxisSize: MainAxisSize.min,
           children: [
             DropdownButtonFormField<String>(
-              value: type,
+              initialValue: type,
               items: ['Bank', 'Credit', 'Wallet', 'Cash'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
               onChanged: (v) => setStateBuilder(() => type = v!),
               decoration: const InputDecoration(labelText: 'Type'),
@@ -94,7 +94,7 @@ Future<void> showAddCategoryDialog(BuildContext context, WidgetRef ref, {String?
           mainAxisSize: MainAxisSize.min,
           children: [
             DropdownButtonFormField<String>(
-              value: type,
+              initialValue: type,
               items: ['Expense', 'Income', 'Transfer'].map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
               onChanged: (v) => setStateBuilder(() => type = v!),
               decoration: const InputDecoration(labelText: 'Type'),

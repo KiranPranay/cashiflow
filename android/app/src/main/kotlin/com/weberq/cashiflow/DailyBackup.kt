@@ -120,10 +120,32 @@ object DailyBackup {
     fun chosenFolderName(context: Context): String? {
         val uri = chosenFolder(context) ?: return null
         return try {
-            DocumentFile.fromTreeUri(context, uri)?.name ?: uri.lastPathSegment
+            val rawName = DocumentFile.fromTreeUri(context, uri)?.name ?: uri.lastPathSegment
+            if (rawName == null) return null
+            val trimmed = rawName.trim()
+            if (trimmed.equals("Cashi flow", ignoreCase = true) || trimmed.equals("CashiFlow", ignoreCase = true)) {
+                trimmed
+            } else {
+                "$trimmed/Cashi flow"
+            }
         } catch (_: Exception) {
             uri.lastPathSegment
         }
+    }
+
+    /**
+     * Finds or creates a dedicated "Cashi flow" subfolder if the user picked a parent folder (e.g. Download).
+     */
+    private fun getTargetFolder(tree: DocumentFile): DocumentFile {
+        val name = tree.name?.trim() ?: ""
+        if (name.equals("Cashi flow", ignoreCase = true) || name.equals("CashiFlow", ignoreCase = true)) {
+            return tree
+        }
+        val existing = tree.findFile("Cashi flow")
+        if (existing != null && existing.isDirectory) {
+            return existing
+        }
+        return tree.createDirectory("Cashi flow") ?: tree
     }
 
     /**
@@ -141,16 +163,17 @@ object DailyBackup {
                 Log.w(TAG, "Chosen backup folder is no longer writable.")
                 return
             }
+            val targetFolder = getTargetFolder(tree)
             // One folder per day, replacing any half-written earlier attempt.
-            tree.findFile(day)?.delete()
-            val dayDir = tree.createDirectory(day) ?: return
+            targetFolder.findFile(day)?.delete()
+            val dayDir = targetFolder.createDirectory(day) ?: return
             for (file in from.listFiles() ?: emptyArray()) {
                 val target = dayDir.createFile("application/octet-stream", file.name) ?: continue
                 context.contentResolver.openOutputStream(target.uri)?.use { out ->
                     file.inputStream().use { it.copyTo(out) }
                 }
             }
-            pruneChosenFolder(tree)
+            pruneChosenFolder(targetFolder)
             Log.d(TAG, "Mirrored $day into the chosen folder.")
         } catch (e: Exception) {
             Log.w(TAG, "Could not mirror into the chosen folder", e)

@@ -456,7 +456,7 @@ void _creditCardTests() {
       final accounts = [bank('hdfc', opening: 10000), axis];
       // Not 10000 + 84.39: unused headroom on a card is not cash.
       expect(totalBalance(accounts, const []), 10000);
-      expect(totalOwed(accounts, const [])!.toStringAsFixed(2), '149915.61');
+      expect(totalOwed(accounts, const []).toStringAsFixed(2), '149915.61');
     });
 
     test('without a limit the debt is unknown, not zero', () {

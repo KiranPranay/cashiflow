@@ -108,7 +108,23 @@ class BackupService {
       );
 
       if (outputDir != null) {
-        final path = '$outputDir/cashi_flow_backup_${DateTime.now().millisecondsSinceEpoch}.json';
+        // Ensure backups go into a separate folder ('Cashi flow') instead of
+        // directly into Downloads or any other parent directory.
+        final cleanPath = outputDir.endsWith(Platform.pathSeparator)
+            ? outputDir.substring(0, outputDir.length - 1)
+            : outputDir;
+        final dirName = cleanPath.split(Platform.pathSeparator).last.trim();
+        final targetDir = (dirName.toLowerCase() == 'cashi flow' ||
+                dirName.toLowerCase() == 'cashiflow')
+            ? Directory(cleanPath)
+            : Directory('$cleanPath/Cashi flow');
+
+        if (!await targetDir.exists()) {
+          await targetDir.create(recursive: true);
+        }
+
+        final path =
+            '${targetDir.path}/cashi_flow_backup_${DateTime.now().millisecondsSinceEpoch}.json';
         final file = File(path);
         await file.writeAsString(jsonString);
         return true;

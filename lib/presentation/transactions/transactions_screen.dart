@@ -108,7 +108,7 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                       Expanded(
                         child: DropdownButtonFormField<String>(
                           isExpanded: true,
-                          value: _selectedAccountId,
+                          initialValue: _selectedAccountId,
                           decoration: const InputDecoration(labelText: 'Account / Card', contentPadding: EdgeInsets.symmetric(horizontal: 12)),
                           items: [
                             const DropdownMenuItem(value: null, child: Text('All Accounts')),
@@ -124,7 +124,7 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                       Expanded(
                         child: DropdownButtonFormField<String>(
                           isExpanded: true,
-                          value: _selectedCategoryId,
+                          initialValue: _selectedCategoryId,
                           decoration: const InputDecoration(labelText: 'Category', contentPadding: EdgeInsets.symmetric(horizontal: 12)),
                           items: [
                             const DropdownMenuItem(value: null, child: Text('All Categories')),
@@ -140,7 +140,7 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
                   ),
                   const SizedBox(height: 8),
                   DropdownButtonFormField<String>(
-                    value: _sortOrder,
+                    initialValue: _sortOrder,
                     decoration: const InputDecoration(labelText: 'Sort By', contentPadding: EdgeInsets.symmetric(horizontal: 12)),
                     items: ['Newest First', 'Oldest First'].map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
                     onChanged: (val) => setState(() {
