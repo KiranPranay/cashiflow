@@ -330,12 +330,19 @@ class NotificationService {
     final resolvedCategory = category ?? await _getOrCreateUnknownCategory();
 
     // A capture only skips the review inbox when everything about it is known
-    // for certain: which account, who it was with, and a category both the
-    // keyword list and the on-device model independently agreed on. Measured
-    // against real merchants neither method alone is good enough to file
-    // silently — keywords 17/19, the best local model 12/19 — but what both
-    // reach separately is worth trusting.
-    final fullyResolved = account != null &&
+    // for certain: that it is a payment at all, which account, who it was with,
+    // and a category both the keyword list and the on-device model
+    // independently agreed on. Measured against real merchants neither method
+    // alone is good enough to file silently — keywords 17/19, the best local
+    // model 12/19 — but what both reach separately is worth trusting.
+    //
+    // The verdict matters as much as the fields. An undecided capture is one
+    // where a payment verb and a promotional phrase both fired, so it may be a
+    // real debit or an advert wearing banking words. Those are kept visible in
+    // the review inbox rather than counted: filing them silently is how a
+    // "Salary credited. FREE jewellery worth Rs.15,000" promo became income.
+    final fullyResolved = c.local.verdict == ScreenVerdict.transaction &&
+        account != null &&
         category != null &&
         suggestion.agreed &&
         merchant.isNotEmpty;

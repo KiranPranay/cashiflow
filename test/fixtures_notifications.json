@@ -266,5 +266,61 @@
  {
   "text": "JX-KOTAKB-S : Sent Rs.73.00 from Kotak Bank A/c X0000 to RAVI RAJ SHARMA on 29-08-26. UPI Ref 999999999999. Not done by you? Tap https://example.invalid/x",
   "isTransaction": true
+ },
+ {
+  "text": "Slice : CASHBACK EARNED ₹3.00 on your transaction at ZEPTO.",
+  "isTransaction": true
+ },
+ {
+  "text": "PhonePe : Received Cashback from PhonePe ₹2",
+  "isTransaction": true
+ },
+ {
+  "text": "AX-AXISBK-S : INR 11,693.00 has been debited from your A/c XX0000 on 05-11-26 towards EMI instalment. UPI Ref 999999111222.",
+  "isTransaction": true
+ },
+ {
+  "text": "UPI Auto-Pay : Auto-Pay of Rs.199.00 for a subscription debited via UPI from A/c XX0000 on 02-12-26. UPI Ref 999000222333.",
+  "isTransaction": true
+ },
+ {
+  "text": "AX-AXISBK-S : Payment of INR 500.00 has been received towards your Axis Bank Credit Card XX0000 on 06-12-26.",
+  "isTransaction": true
+ },
+ {
+  "text": "AD-KOTAKB-S : Transaction of INR 349.00 made on your Kotak Credit Card x0000 at BLINKIT. Your available credit limit is INR 22,009.91.",
+  "isTransaction": true
+ },
+ {
+  "text": "UPI Auto-Pay : Your Auto-Pay of Rs.199.00 for a subscription failed. Please retry to avoid interruption.",
+  "isTransaction": false
+ },
+ {
+  "text": "UPI Auto-Pay : Auto-Pay of Rs.449.00 could not be debited due to insufficient balance in A/c XX0000.",
+  "isTransaction": false
+ },
+ {
+  "text": "AX-AXISBK-S : Auto-Pay for Rs.199.00 has been set up towards a merchant from your A/c XX0000.",
+  "isTransaction": false
+ },
+ {
+  "text": "AD-KOTAKB-S : Your card transaction of Rs.2,500.00 at an online merchant was declined.",
+  "isTransaction": false
+ },
+ {
+  "text": "Offers : Earn cashback of Rs.100 on your next order. Use code SAVE100. T&C apply.",
+  "isTransaction": false
+ },
+ {
+  "text": "Offers : Get cashback up to Rs.500 on every bill payment this month. Shop now.",
+  "isTransaction": false
+ },
+ {
+  "text": "Axis Bank : Convert your Rs.9,999 purchase to EMI at no-cost. Apply now.",
+  "isTransaction": false
+ },
+ {
+  "text": "Axis Bank : No-cost EMI option available on your card for purchases above Rs.3,000.",
+  "isTransaction": false
  }
 ]

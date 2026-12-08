@@ -4,11 +4,12 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:cashi_flow/core/notification_rules.dart';
 
-/// These tests run against `fixtures_notifications.json` — 67 distinct
+/// These tests run against `fixtures_notifications.json` — 81 distinct
 /// notifications captured from a real device, hand-labelled for whether they
-/// record a completed money movement. The gate must never accept a promo
-/// (a false accept puts junk in the user's ledger); it is allowed to punt to
-/// the AI screener when genuinely ambiguous.
+/// record a completed money movement. The gate must never accept a promo (a
+/// false accept puts junk in the user's ledger) and must never hard-reject a
+/// real payment (that loses money silently); it is allowed to leave a
+/// genuinely ambiguous item undecided, which sends it to the review inbox.
 void main() {
   late List<Map<String, dynamic>> fixtures;
 
@@ -34,7 +35,8 @@ void main() {
     final promos = fixtures.where((f) => f['isTransaction'] != true);
     final rejected = promos.where((f) =>
         screenNotification('', f['text'] as String).verdict == ScreenVerdict.rejected);
-    // 41 promos in the fixture; the rules must kill at least 80% locally.
+    // 49 promos in the fixture; the rules kill 41 of them outright. The rest
+    // borrow a payment verb and go to the review inbox instead.
     expect(rejected.length / promos.length, greaterThan(0.8));
   });
 
@@ -42,10 +44,12 @@ void main() {
     final real = fixtures.where((f) => f['isTransaction'] == true);
     final accepted = real.where((f) =>
         screenNotification('', f['text'] as String).verdict == ScreenVerdict.transaction);
-    expect(accepted.length / real.length, greaterThan(0.8));
+    // 29 of 32 are accepted outright; the three left undecided also carry
+    // promotional wording, so they are reviewed rather than counted.
+    expect(accepted.length / real.length, greaterThan(0.85));
   });
 
-  test('real transactions are never hard-rejected except known-borderline', () {
+  test('never hard-rejects a real transaction', () {
     final wrongly = <String>[];
     for (final f in fixtures) {
       if (f['isTransaction'] != true) continue;
@@ -54,9 +58,9 @@ void main() {
         wrongly.add((f['text'] as String).replaceAll('\n', ' '));
       }
     }
-    // Only "Your cashback of ₹10 is here!" — a promo-shaped credit with no
-    // completed-payment verb. Losing it is preferable to admitting promos.
-    expect(wrongly.length, lessThanOrEqualTo(1),
+    // A dropped payment is money that silently never reaches the ledger, so
+    // unlike a false accept there is nothing in the app to notice it by.
+    expect(wrongly, isEmpty,
         reason: 'unexpectedly dropped real transactions:\n${wrongly.join('\n')}');
   });
 
@@ -108,25 +112,124 @@ void main() {
       expect(r.verdict, ScreenVerdict.rejected);
     });
 
-    test('routes a credited cashback to the AI rather than dropping it', () {
-      // "cashback" is a veto word but "credited" is a transaction pattern.
-      // The conflict must escalate, not reject: money really did land.
+    test('accepts cashback that actually landed', () {
+      // Money really did arrive, so it belongs in the ledger. The old blanket
+      // "cashback" veto threw every one of these away.
       final r = screenNotification('Cashback credited',
           'Rs.35.00 credited to your MobiKwik wallet as cashback for order MK99812.');
-      expect(r.verdict, ScreenVerdict.unsure);
+      expect(r.verdict, ScreenVerdict.transaction);
       expect(r.amount, 35.0);
+      expect(r.type, 'Income');
+
+      final earned = screenNotification('Slice', 'CASHBACK EARNED Rs.3.00');
+      expect(earned.verdict, ScreenVerdict.transaction);
+      expect(earned.amount, 3.0);
+      expect(earned.type, 'Income');
+
+      final phonepe =
+          screenNotification('PhonePe', 'Received Cashback from PhonePe Rs.2');
+      expect(phonepe.verdict, ScreenVerdict.transaction);
+      expect(phonepe.amount, 2.0);
+      expect(phonepe.type, 'Income');
+    });
+
+    test('still rejects cashback that is only being offered', () {
+      for (final promo in [
+        'Your cashback of Rs.10 is here! Shop now.',
+        'Earn cashback of Rs.100 on your next order.',
+        'Get cashback up to Rs.500 on every bill payment.',
+        'Flat Rs.50 cashback assured on recharges.',
+      ]) {
+        expect(screenNotification('Offer', promo).verdict,
+            ScreenVerdict.rejected, reason: promo);
+      }
     });
 
     test('never auto-accepts a promo that borrows banking words', () {
       // This promo alone produced 14 rows worth Rs.15,000 each of phantom
       // income in the captured device data. "credited" is a real transaction
       // verb, so the rules cannot reject it outright — but they must not
-      // accept it either. It escalates, and the AI screener rejects it.
+      // accept it either. Undecided keeps it in the review inbox, where it is
+      // visible without being counted.
       final r = screenNotification('Heer by GIVA',
           'Salary credited. First swipe decided. FREE Silver Jewellery worth '
           'Rs.15,000. Unsubscribe');
       expect(r.verdict, ScreenVerdict.unsure);
       expect(r.verdict, isNot(ScreenVerdict.transaction));
+    });
+
+    test('records a real EMI instalment and still drops the EMI pitch', () {
+      final charged = screenNotification('AX-AXISBK-S',
+          'INR 11,693.00 has been debited from your A/c XX0000 on 05-11-26 '
+          'towards EMI instalment. UPI Ref 900000111222.');
+      expect(charged.verdict, ScreenVerdict.transaction);
+      expect(charged.amount, 11693.0);
+      expect(charged.type, 'Expense');
+
+      for (final pitch in [
+        'Convert your Rs.9,999 purchase to EMI at no cost.',
+        'No-cost EMI option available on your card for Rs.25,000.',
+        'Avail EMI on transactions above Rs.3,000.',
+      ]) {
+        expect(screenNotification('Axis Bank', pitch).verdict,
+            ScreenVerdict.rejected, reason: pitch);
+      }
+    });
+
+    test('tells a completed Auto-Pay from one scheduled or failed', () {
+      // "autopay" never matched the hyphenated spelling banks actually send,
+      // so every Auto-Pay notice — including the failures — was stored as a
+      // real spend.
+      final debited = screenNotification('UPI Auto-Pay',
+          'Auto-Pay of Rs.199.00 for Spotify debited via UPI from A/c XX0000 '
+          'on 02-12-26. UPI Ref 700000222333.');
+      expect(debited.verdict, ScreenVerdict.transaction);
+      expect(debited.amount, 199.0);
+
+      for (final notYet in [
+        'Your Auto-Pay of Rs.199.00 for Spotify failed. Please retry.',
+        'Auto-Pay of Rs.199.00 could not be debited due to insufficient balance.',
+        'Auto-Pay for Rs.199.00 has been set up towards Spotify.',
+        'Rs.199.00 will be debited tomorrow via Auto-Pay.',
+      ]) {
+        expect(screenNotification('UPI Auto-Pay', notYet).verdict,
+            isNot(ScreenVerdict.transaction), reason: notYet);
+      }
+    });
+
+    test('takes the amount that moved, not the balance or the limit', () {
+      // "available credit limit is INR 22,009.91" was being read as a
+      // Rs.22,009.91 spend, because the first currency figure in the text won.
+      final spend = screenNotification('Axis Bank',
+          'Transaction of INR 500.00 made on your card XX4644 at SWIGGY. '
+          'Your available credit limit is INR 22,009.91.');
+      expect(spend.amount, 500.0);
+
+      final withBalance = screenNotification('Kotak Bank Alerts',
+          'Rs.948.00 spent via Kotak Debit Card XX0000 at SWIGGY on 28/08/26. '
+          'Avl bal Rs.52.00');
+      expect(withBalance.amount, 948.0);
+
+      // A balance-only alert states a position and no movement at all, so
+      // there is no amount to record.
+      expect(
+          screenNotification('Kotak Bank Alerts',
+                  'Your A/c XX0000 available balance is Rs.12,345.67.')
+              .amount,
+          isNull);
+      expect(movedAmountIn('Credit limit of Rs.1,47,000 on your card.'), isNull);
+    });
+
+    test('reads a payment made towards a credit card as money in', () {
+      // A card bill payment reduces what is owed, so on the card it is income.
+      // "received towards" matched no accept pattern, so these arrived
+      // undecided and were filed as card spends — doubling the debt.
+      final r = screenNotification('Axis Bank',
+          'Payment of INR 500.00 has been received towards your Axis Bank '
+          'Credit Card XX4644 on 06-12-26.');
+      expect(r.verdict, ScreenVerdict.transaction);
+      expect(r.amount, 500.0);
+      expect(r.type, 'Income');
     });
 
     test('reads the balance a bank states in its own message', () {

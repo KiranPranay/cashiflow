@@ -6,21 +6,26 @@
 /// same veto list as a first gate (see UpiNotificationListenerService.kt) —
 /// keep the two in sync when editing.
 ///
-/// Verified against 110 real notifications captured on-device: the rules alone
-/// reject 34/34 promotional items with zero false accepts, auto-accept 23 real
-/// transactions, and escalate 9 ambiguous items to the AI screener.
+/// Verified against 81 hand-labelled notifications captured on-device: the
+/// rules reject 41 of 49 promotional items outright with zero false accepts,
+/// accept 29 of 32 real payments outright, and hard-reject none of them. The
+/// remainder are left undecided, which stores them in the review inbox — seen
+/// by the user, but not counted until confirmed.
 library;
 
 /// What the deterministic pass concluded about a notification.
 enum ScreenVerdict {
-  /// Clearly a completed money movement. Safe to record.
+  /// Clearly a completed money movement. Safe to record and to count.
   transaction,
 
   /// Clearly not a transaction (promo, reminder, OTP, mandate, chat, …).
   /// These are dropped and never stored.
   rejected,
 
-  /// Neither list fired, or both did. Hand it to the AI screener.
+  /// Neither list fired, or both did — a promo borrowing banking words, or a
+  /// real debit whose text also mentions an offer. These are stored but always
+  /// land in the review inbox, so they are visible without being counted until
+  /// the user says what they are.
   unsure,
 }
 
@@ -45,6 +50,21 @@ final List<RegExp> kTransactionPatterns = [
       caseSensitive: false),
   RegExp(r'\brecharge of\b.{0,60}\bis successful\b', caseSensitive: false),
   RegExp('$_cur\\s*$_amt\\s+at\\s+.{2,40}:\\s*paid with\\b', caseSensitive: false),
+
+  // Money landing ON a credit card: a bill payment reduces what is owed, so it
+  // is income to the card. Banks phrase it "received towards your card", which
+  // the "received ... from" pattern above never matched, so these arrived as
+  // undecided and were filed as card spends.
+  RegExp('\\bpayment of\\s+$_cur\\s*$_amt\\b.{0,80}\\b(?:received|credited)\\b',
+      caseSensitive: false),
+
+  // Cashback that has actually landed. Cashback merely offered is vetoed
+  // below; the two were previously lumped together and both thrown away,
+  // which lost every real cashback credit.
+  RegExp(r'\bcashback\b.{0,40}\b(?:earned|credited|received|added)\b',
+      caseSensitive: false),
+  RegExp(r'\b(?:earned|credited|received)\b.{0,20}\bcashback\b',
+      caseSensitive: false),
 ];
 
 /// Hard vetoes. Any hit means "not a completed transaction", even when an
@@ -70,13 +90,45 @@ final List<RegExp> kVetoPatterns = [
   RegExp(r'\boverdue\b', caseSensitive: false),
 
   // ── Autopay / mandate setup: authorisation only, no money moved ──
+  //
+  // The word alone is not enough to veto on: an Auto-Pay that has already run
+  // says so in the same breath ("Auto-Pay of Rs.199 debited via UPI"). Only
+  // the setup, the schedule and the failure notices are vetoed, and the spelt
+  // variant is matched too — "autopay" never matched the hyphenated "Auto-Pay"
+  // that banks and UPI apps actually send.
   RegExp(r'\bmandate\b', caseSensitive: false),
-  RegExp(r'\bautopay\b', caseSensitive: false),
+  RegExp(
+      r'\bauto[- ]?pay\b.{0,60}\b(?:set ?up|scheduled|enabled|activated'
+      r'|registered|created|cancelled|paused)\b',
+      caseSensitive: false),
+  RegExp(r'\b(?:set ?up|scheduled|enable|enabled|activate|activated)\b'
+      r'.{0,40}\bauto[- ]?pay\b', caseSensitive: false),
   RegExp(r'\bhas been set ?up\b', caseSensitive: false),
   RegExp(r'\bsetup successfully\b', caseSensitive: false),
 
+  // ── Payments that did not go through ──
+  // No money moved, but the text still carries the amount and often the word
+  // "debited" ("could not be debited"), so without these a failed Auto-Pay or
+  // a declined card swipe was stored as a real spend.
+  RegExp(r'\bfailed\b', caseSensitive: false),
+  RegExp(r'\bunsuccessful\b', caseSensitive: false),
+  RegExp(r'\bdeclined\b', caseSensitive: false),
+  RegExp(r'\b(?:could|couldn)\S*\s*(?:not\s*)?be\s+'
+      r'(?:debited|processed|completed|charged|collected)\b',
+      caseSensitive: false),
+  RegExp(r'\binsufficient (?:balance|funds)\b', caseSensitive: false),
+  RegExp(r'\bwill be attempted\b', caseSensitive: false),
+
   // ── Offers and marketing ──
-  RegExp(r'\bcashback\b', caseSensitive: false),
+  // Cashback being dangled, not cashback received. The accept patterns above
+  // take the ones that landed.
+  RegExp(r'\bcashback\s+up ?to\b', caseSensitive: false),
+  RegExp(
+      r'\bcashback\b.{0,40}\b(?:awaits|is here|offer|on every|on your next'
+      r'|guaranteed|assured)\b',
+      caseSensitive: false),
+  RegExp(r'\b(?:earn|get|win|unlock|avail|claim|enjoy)\b.{0,30}\bcashback\b',
+      caseSensitive: false),
   RegExp(r'\bcoupon\b', caseSensitive: false),
   RegExp(r'\buse code\b', caseSensitive: false),
   RegExp(r'\bpromo code\b', caseSensitive: false),
@@ -135,12 +187,58 @@ final List<RegExp> kVetoPatterns = [
   RegExp(r'\bportfolio\b', caseSensitive: false),
   RegExp(r'\bholdings\b', caseSensitive: false),
   RegExp(r'\bstatement\b', caseSensitive: false),
-  RegExp(r'\bemi\b', caseSensitive: false),
+
+  // ── EMI being offered or merely scheduled ──
+  // A real EMI instalment is a debit like any other and must be recorded; the
+  // blanket "emi" veto threw away every one of them. Reminders are already
+  // covered by the due-date vetoes above, so only the sales pitch is left.
+  RegExp(r'\bconvert\b.{0,40}\bto emi\b', caseSensitive: false),
+  RegExp(r'\bno[- ]cost emi\b', caseSensitive: false),
+  RegExp(r'\bemi\b.{0,30}\b(?:option|offer|plan|plans|tenure|available)\b',
+      caseSensitive: false),
+  RegExp(r'\b(?:avail|choose|select|convert)\b.{0,20}\bemi\b',
+      caseSensitive: false),
 ];
 
 /// Amount, allowing Indian grouping ("1,00,000") and an optional paise part.
 final RegExp kAmountRe =
     RegExp('$_cur\\s*($_amt)', caseSensitive: false);
+
+/// Figures that state a position rather than a movement.
+///
+/// Banks volunteer the resulting balance and the remaining credit in the same
+/// message as the payment, and a card alert sometimes leads with the limit.
+/// Taking the first currency figure in the text therefore recorded a
+/// ₹22,009.91 spend out of "your available credit limit is INR 22,009.91".
+final List<RegExp> kPositionSpans = [
+  kStatedBalanceRe,
+  RegExp(
+      r'\b(?:available|avl|total|current|remaining|unutilised|unutilized)\s*'
+      r'(?:credit\s*)?limit\s*(?:is|:)?\s*[:\-]?\s*'
+      '$_cur?'
+      '\\s*$_amt',
+      caseSensitive: false),
+  RegExp('\\bcredit limit\\s*(?:is|of|:)?\\s*[:\\-]?\\s*$_cur?\\s*$_amt',
+      caseSensitive: false),
+];
+
+/// The amount that actually moved: the first currency figure in [text] that is
+/// not part of a stated balance or limit. Null when every figure is a position,
+/// which is what a balance-only alert is.
+double? movedAmountIn(String text) {
+  final spans = <(int, int)>[];
+  for (final re in kPositionSpans) {
+    for (final m in re.allMatches(text)) {
+      spans.add((m.start, m.end));
+    }
+  }
+  for (final m in kAmountRe.allMatches(text)) {
+    final stated = spans.any((s) => m.start >= s.$1 && m.start < s.$2);
+    if (stated) continue;
+    return parseIndianAmount(m.group(1)!);
+  }
+  return null;
+}
 
 /// UPI reference / UTR / txn id.
 final RegExp kReferenceRe = RegExp(
@@ -167,7 +265,8 @@ final RegExp kCounterpartyRe = RegExp(
 
 /// Money-direction keywords.
 const List<String> kIncomeWords = [
-  'credited', 'received', 'added to', 'refund', 'cashback credited', 'deposited'
+  'credited', 'received', 'added to', 'refund', 'refunded', 'reversed',
+  'cashback', 'deposited'
 ];
 const List<String> kExpenseWords = [
   'debited', 'paid', 'sent', 'spent', 'transferred', 'withdrawn', 'purchase'
@@ -234,8 +333,7 @@ LocalScreenResult screenNotification(String rawTitle, String rawText) {
     verdict = ScreenVerdict.unsure;
   }
 
-  final amountMatch = kAmountRe.firstMatch(text);
-  final amount = amountMatch != null ? parseIndianAmount(amountMatch.group(1)!) : null;
+  final amount = movedAmountIn(text);
 
   final lower = text.toLowerCase();
   final isIncome = kIncomeWords.any(lower.contains);

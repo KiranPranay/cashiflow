@@ -116,6 +116,11 @@ class UpiNotificationListenerService : NotificationListenerService() {
             """\bbill payment of\s+$CUR\s*$AMT\b.{0,40}\bsuccessful\b""",
             """\brecharge of\b.{0,60}\bis successful\b""",
             """$CUR\s*$AMT\s+at\s+.{2,40}:\s*paid with\b""",
+            // A bill payment landing ON a credit card: money in, not out.
+            """\bpayment of\s+$CUR\s*$AMT\b.{0,80}\b(?:received|credited)\b""",
+            // Cashback that actually landed. Cashback merely offered is vetoed.
+            """\bcashback\b.{0,40}\b(?:earned|credited|received|added)\b""",
+            """\b(?:earned|credited|received)\b.{0,20}\bcashback\b""",
         ).map { Regex(it, RegexOption.IGNORE_CASE) }
 
         /** Hard vetoes: a hit means "not a completed transaction". */
@@ -128,11 +133,22 @@ class UpiNotificationListenerService : NotificationListenerService() {
             """\bbill pending\b""", """\bhas been generated\b""",
             """\bwill be (?:debited|deducted|charged)\b""", """\bpay now\b""",
             """\boverdue\b""",
-            // Autopay / mandate setup
-            """\bmandate\b""", """\bautopay\b""", """\bhas been set ?up\b""",
-            """\bsetup successfully\b""",
+            // Autopay / mandate setup. The word alone is not enough: an
+            // Auto-Pay that has already run says so in the same breath.
+            """\bmandate\b""",
+            """\bauto[- ]?pay\b.{0,60}\b(?:set ?up|scheduled|enabled|activated|registered|created|cancelled|paused)\b""",
+            """\b(?:set ?up|scheduled|enable|enabled|activate|activated)\b.{0,40}\bauto[- ]?pay\b""",
+            """\bhas been set ?up\b""", """\bsetup successfully\b""",
+            // Payments that did not go through
+            """\bfailed\b""", """\bunsuccessful\b""", """\bdeclined\b""",
+            """\b(?:could|couldn)\S*\s*(?:not\s*)?be\s+(?:debited|processed|completed|charged|collected)\b""",
+            """\binsufficient (?:balance|funds)\b""",
+            """\bwill be attempted\b""",
             // Offers and marketing
-            """\bcashback\b""", """\bcoupon\b""", """\buse code\b""",
+            """\bcashback\s+up ?to\b""",
+            """\bcashback\b.{0,40}\b(?:awaits|is here|offer|on every|on your next|guaranteed|assured)\b""",
+            """\b(?:earn|get|win|unlock|avail|claim|enjoy)\b.{0,30}\bcashback\b""",
+            """\bcoupon\b""", """\buse code\b""",
             """\bpromo code\b""", """\bvoucher\b""", """\bt&c\b""",
             """\bapply now\b""", """\bbuy now\b""", """\bshop now\b""",
             """\border now\b""", """\bget up to\b""", """\bup ?to\s*₹""",
@@ -145,16 +161,31 @@ class UpiNotificationListenerService : NotificationListenerService() {
             """\bloan\b.{0,40}\b(?:offer|update|limit|status)\b""",
             """\bpersonal loan\b""", """\binterest rates?\b""", """\bsip\b""",
             """\binvest\b""", """\binsurance\b""",
+            // Orders and deliveries. An order confirmation or a shipping
+            // update names a price without any money having moved; the
+            // payment, if there was one, arrives as its own alert.
+            """\bhas shipped\b""", """\bhas been shipped\b""",
+            """\bout for delivery\b""", """\bwill arrive\b""",
+            """\barriving\b""", """\bhas been delivered\b""",
+            """\btrack your\b""", """\byour order\b""",
+            """\border (?:placed|confirmed|shipped|id)\b""",
+            """\binvoice\b""", """\bbooking (?:confirmed|id)\b""",
             // Statements / informational
             """\bfund bal\b""", """\bsecurities bal\b""", """\bportfolio\b""",
-            """\bholdings\b""", """\bstatement\b""", """\bemi\b""",
+            """\bholdings\b""", """\bstatement\b""",
+            // EMI being offered or scheduled. A real instalment is a debit
+            // like any other; reminders are caught by the due-date vetoes.
+            """\bconvert\b.{0,40}\bto emi\b""", """\bno[- ]cost emi\b""",
+            """\bemi\b.{0,30}\b(?:option|offer|plan|plans|tenure|available)\b""",
+            """\b(?:avail|choose|select|convert)\b.{0,20}\bemi\b""",
         ).map { Regex(it, RegexOption.IGNORE_CASE) }
 
         /**
          * True when the text records money that actually moved. Mirrors
          * `screenNotification` in lib/core/notification_rules.dart: a veto with
          * no transaction pattern is rejected outright; anything else is passed
-         * to Dart, which screens it further (and may call AI).
+         * to Dart, which screens it again and files the undecided ones in the
+         * review inbox rather than counting them.
          */
         fun looksLikeCompletedPayment(text: String): Boolean {
             val hasTxn = TXN_PATTERNS.any { it.containsMatchIn(text) }
