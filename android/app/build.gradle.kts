@@ -44,6 +44,11 @@ android {
 }
 
 dependencies {
+    // Runs the content gate's pattern lists on a real JVM. The lists are built
+    // at class-load, so an expression java.util.regex rejects kills the
+    // listener at runtime rather than at compile time; see NotificationGateTest.
+    testImplementation("junit:junit:4.13.2")
+
     // On-device inference through Tara Core, over its AIDL contract. Binding needs
     // dev.taracore.permission.BIND_INFERENCE, declared in our manifest; the SDK's
     // own manifest supplies the <queries> entry for package visibility.
