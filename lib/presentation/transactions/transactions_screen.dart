@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:cashi_flow/domain/models/export_period.dart';
+import 'package:cashi_flow/domain/models/transaction_filter.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/presentation/accounts/statement_rows.dart' show kLedgerPageSize;
 import 'package:cashi_flow/presentation/shared/transaction_editor_dialog.dart';
+import 'package:cashi_flow/presentation/transactions/export_sheet.dart';
 
 class TransactionsScreen extends ConsumerStatefulWidget {
   const TransactionsScreen({super.key});
@@ -73,7 +76,19 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
         title: const Text('Transaction History'),
         actions: [
           IconButton(
+            icon: const Icon(Icons.file_download_outlined),
+            tooltip: 'Export to Excel',
+            onPressed: () => showExportSheet(
+              context,
+              accountId: _selectedAccountId,
+              categoryId: _selectedCategoryId,
+              initialStart: _startDate,
+              initialEnd: _endDate,
+            ),
+          ),
+          IconButton(
             icon: Icon(_showFilters ? Icons.filter_list_off : Icons.filter_list),
+            tooltip: _showFilters ? 'Hide filters' : 'Show filters',
             onPressed: () => setState(() => _showFilters = !_showFilters),
           ),
         ],
@@ -154,36 +169,20 @@ class _TransactionsScreenState extends ConsumerState<TransactionsScreen> {
           Expanded(
             child: transactionsAsync.when(
               data: (txs) {
-                // Apply filters
-                var filteredTxs = txs.where((t) => t.status == 'success').toList();
-
-                if (_startDate != null && _endDate != null) {
-                  // End date should encompass the entire day
-                  final endOfDay = DateTime(_endDate!.year, _endDate!.month, _endDate!.day, 23, 59, 59);
-                  filteredTxs = filteredTxs.where((t) => 
-                    t.timestamp.isAfter(_startDate!) && t.timestamp.isBefore(endOfDay) || 
-                    t.timestamp.isAtSameMomentAs(_startDate!) || 
-                    t.timestamp.isAtSameMomentAs(endOfDay)
-                  ).toList();
-                }
-
-                if (_selectedAccountId != null) {
-                  filteredTxs = filteredTxs.where((t) => 
-                     t.accountId == _selectedAccountId || 
-                     (t.type == 'Transfer' && t.destinationAccountId == _selectedAccountId)
-                  ).toList();
-                }
-
-                if (_selectedCategoryId != null) {
-                  filteredTxs = filteredTxs.where((t) => t.categoryId == _selectedCategoryId).toList();
-                }
-
-                // Apply Sort
-                if (_sortOrder == 'Newest First') {
-                  filteredTxs.sort((a, b) => b.timestamp.compareTo(a.timestamp));
-                } else {
-                  filteredTxs.sort((a, b) => a.timestamp.compareTo(b.timestamp));
-                }
+                // Shared with the Excel export so what you see is what you get.
+                final filteredTxs = TransactionFilter(
+                  range: _startDate != null && _endDate != null
+                      ? resolveExportRange(
+                          ExportPeriod.custom,
+                          DateTime.now(),
+                          customStart: _startDate,
+                          customEnd: _endDate,
+                        )
+                      : null,
+                  accountId: _selectedAccountId,
+                  categoryId: _selectedCategoryId,
+                  newestFirst: _sortOrder == 'Newest First',
+                ).apply(txs);
 
                 if (filteredTxs.isEmpty) {
                   return const Center(child: Text('Nothing matches what you picked.'));
