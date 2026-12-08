@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:cashi_flow/core/money.dart';
+import 'package:cashi_flow/domain/spending.dart';
 import 'package:cashi_flow/presentation/shared/confirm_delete.dart';
 import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
@@ -122,19 +123,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         final owed = totalOwed(accounts, txs);
         final waiting = awaitingReviewTotal(txs, accounts: accounts);
 
-        double currentMonthExpenses = 0;
-        double currentMonthIncome = 0;
-        final now = DateTime.now();
-        for (final t in txs) {
-          if (!isConfirmed(t)) continue;
-          if (t.timestamp.month != now.month || t.timestamp.year != now.year) continue;
-          // Self transfers move money between the user's own accounts and
-          // reconciliation entries are not spending; neither is income or
-          // expense, though both still move balances.
-          if (t.isSelfTransfer || t.type == kAdjustmentType || t.type == 'Transfer') continue;
-          if (t.type == 'Expense') currentMonthExpenses += t.amount;
-          if (t.type == 'Income') currentMonthIncome += t.amount;
-        }
+        // Self transfers, card rotations and reconciliation entries move
+        // balances without being spending or earning; countsAsSpending is the
+        // one place that judgement is made, so this agrees with My Spending.
+        final thisMonth = overviewFor(txs, now: DateTime.now());
+        final currentMonthExpenses = thisMonth.spent;
+        final currentMonthIncome = thisMonth.earned;
 
         final isDark = Theme.of(context).brightness == Brightness.dark;
 
