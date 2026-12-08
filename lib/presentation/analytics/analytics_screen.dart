@@ -15,11 +15,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:cashi_flow/core/money.dart';
+import 'package:cashi_flow/data/services/insight_picker.dart';
+import 'package:cashi_flow/data/services/local_ai.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
+import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
 import 'package:cashi_flow/domain/spending.dart';
+import 'package:cashi_flow/domain/spending_insights.dart';
 
 /// How many months the trend chart shows. Six fits across a phone without the
 /// labels colliding, and is long enough for a month to look unusual.
@@ -54,6 +58,8 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
   Widget build(BuildContext context) {
     final transactions = ref.watch(transactionsStreamProvider);
     final categories = ref.watch(categoriesStreamProvider);
+    final settings = ref.watch(userSettingsStreamProvider);
+    final backend = LocalAiBackend.fromId(settings.value?.localAiBackend);
 
     return Scaffold(
       appBar: AppBar(
@@ -61,7 +67,8 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
             style: TextStyle(fontWeight: FontWeight.w800)),
       ),
       body: transactions.when(
-        data: (txs) => _body(context, txs, categories.value ?? const []),
+        data: (txs) =>
+            _body(context, txs, categories.value ?? const [], backend),
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => _Message(
           icon: Icons.error_outline,
@@ -76,6 +83,7 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
     BuildContext context,
     List<TransactionModel> txs,
     List<CategoryModel> categories,
+    LocalAiBackend? backend,
   ) {
     final asAt = _asAt;
     final overview = overviewFor(txs, now: asAt);
@@ -85,6 +93,12 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
     final byCategory = spendByCategory(txs, categories,
         from: monthStart, to: monthEnd);
     final payees = topMerchants(txs, from: monthStart, to: monthEnd);
+    final insights = candidateInsights(
+      overview: overview,
+      byCategory: byCategory,
+      payees: payees,
+      trend: trend,
+    );
 
     final nothingEver = trend.every((m) => m.spent == 0 && m.earned == 0);
     if (nothingEver && overview.awaitingReview == 0) {
@@ -107,6 +121,14 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
           onForward: () => setState(() => _monthsBack--),
         ),
         _HeadlineCard(overview: overview),
+        if (insights.isNotEmpty)
+          _InsightCard(
+            // Keyed on the month so stepping back rebuilds the card rather
+            // than leaving the previous month's headline on screen.
+            key: ValueKey(monthStart),
+            candidates: insights,
+            backend: backend,
+          ),
         if (overview.isPartial && overview.spent > 0)
           _PaceCard(overview: overview),
         _TrendCard(months: trend, highlight: trend.length - 1),
@@ -265,6 +287,103 @@ class _ChangeChip extends StatelessWidget {
                 fontSize: 13, fontWeight: FontWeight.w700, color: colour),
           ),
         ],
+      ),
+    );
+  }
+}
+
+// ───────────────────────────── what stands out ─────────────────────────────
+
+/// The one observation worth reading first.
+///
+/// The app ranks the candidates itself and shows its own pick immediately, so
+/// the card is never blank and never waits. If an on-device model is configured
+/// it is then asked which of the same candidates is most useful, and its answer
+/// replaces the pick when it arrives. Every headline was computed from the
+/// ledger before the model saw it, so a slow, absent or odd answer costs the
+/// user nothing but a different true sentence.
+class _InsightCard extends StatefulWidget {
+  const _InsightCard({super.key, required this.candidates, this.backend});
+
+  /// Ranked best first by the app's own reckoning.
+  final List<SpendingInsight> candidates;
+  final LocalAiBackend? backend;
+
+  @override
+  State<_InsightCard> createState() => _InsightCardState();
+}
+
+class _InsightCardState extends State<_InsightCard> {
+  late LeadInsight _lead;
+
+  @override
+  void initState() {
+    super.initState();
+    _lead = LeadInsight(widget.candidates.first, chosenByModel: false);
+    _askTheModel();
+  }
+
+  Future<void> _askTheModel() async {
+    final picked = await pickLeadInsight(
+      candidates: widget.candidates,
+      backend: widget.backend,
+    );
+    // The screen may have moved to another month while the model was thinking.
+    if (!mounted || picked == null) return;
+    setState(() => _lead = picked);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final insight = _lead.insight;
+
+    return Card(
+      color: scheme.primaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.lightbulb_outline,
+                    size: 18, color: scheme.onPrimaryContainer),
+                const SizedBox(width: 8),
+                Text('What stands out',
+                    style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onPrimaryContainer)),
+              ],
+            ),
+            const SizedBox(height: 14),
+            Text(
+              insight.headline,
+              style: TextStyle(
+                  fontSize: 19,
+                  fontWeight: FontWeight.w800,
+                  height: 1.25,
+                  color: scheme.onPrimaryContainer),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              insight.detail,
+              style: TextStyle(
+                  fontSize: 13,
+                  color: scheme.onPrimaryContainer.withValues(alpha: 0.8)),
+            ),
+            if (_lead.chosenByModel) ...[
+              const SizedBox(height: 14),
+              Text(
+                'Picked out on this phone by ${widget.backend!.label}.',
+                style: TextStyle(
+                    fontSize: 11,
+                    color: scheme.onPrimaryContainer.withValues(alpha: 0.7)),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }

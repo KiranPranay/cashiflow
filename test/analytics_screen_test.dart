@@ -6,6 +6,7 @@ import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
+import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
 import 'package:cashi_flow/presentation/analytics/analytics_screen.dart';
 
 TransactionModel _tx({
@@ -65,6 +66,9 @@ void main() {
         transactionsStreamProvider.overrideWith((ref) => Stream.value(txs)),
         categoriesStreamProvider
             .overrideWith((ref) => Stream.value(cats ?? categories)),
+        // No on-device engine configured, so the app's own ranking of the
+        // insights stands and nothing asks a model anything.
+        userSettingsStreamProvider.overrideWith((ref) => Stream.value(null)),
       ],
       child: const MaterialApp(home: AnalyticsScreen()),
     ));
