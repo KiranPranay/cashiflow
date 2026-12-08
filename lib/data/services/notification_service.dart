@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:cashi_flow/core/notification_rules.dart';
+import 'package:cashi_flow/domain/account_routing.dart';
 import 'package:cashi_flow/data/services/background_screening.dart';
 import 'package:cashi_flow/data/services/local_ai.dart';
 import 'package:cashi_flow/data/services/local_categoriser.dart';
@@ -271,10 +272,17 @@ class NotificationService {
     // A transfer to the user's own name is money moving between their own
     // accounts, so it must not count as income or expense.
     final holder = _primaryAccountHolder(await _settingsRepo.getSettings());
-    final isSelfTransfer = holder.isNotEmpty &&
+    final paidToSelf = holder.isNotEmpty &&
         merchant.toLowerCase().contains(holder.toLowerCase().split(' ').first) &&
         merchant.toLowerCase().replaceAll(' ', '') ==
             holder.toLowerCase().replaceAll(' ', '');
+
+    // Settling one's own credit card is the other way money moves between two
+    // accounts the user owns. It is not a spend: the purchases it covers were
+    // already recorded on the card, so counting the payment too would show the
+    // same money going out twice.
+    final isSelfTransfer =
+        paidToSelf || looksLikeOwnCardPayment('$rawTitle $rawText', accounts);
 
     // ── Dedupe ──
     if (await _isDuplicate(
@@ -478,7 +486,9 @@ class NotificationService {
   // ───────────────────────────── resolution ─────────────────────────────
 
   /// Picks the account this notification refers to: the AI's choice when it
-  /// matched one, else the account whose name appears in the notification text.
+  /// matched one, else the account the text names. See
+  /// [resolveAccountFor] for why the kind of instrument matters as much as
+  /// the bank's name.
   AccountModel? _resolveAccount(
       String? aiAccountId, String text, List<AccountModel> accounts) {
     if (aiAccountId != null) {
@@ -486,24 +496,7 @@ class NotificationService {
         if (a.id == aiAccountId) return a;
       }
     }
-
-    final lower = text.toLowerCase();
-    const generic = {'bank', 'card', 'account', 'credit', 'wallet', 'cash'};
-    AccountModel? best;
-    var bestScore = 0;
-    for (final a in accounts) {
-      if (a.id == 'unknown_bank') continue;
-      var score = 0;
-      for (final token in a.name.toLowerCase().split(RegExp(r'[^a-z0-9]+'))) {
-        if (token.length < 4 || generic.contains(token)) continue;
-        if (lower.contains(token)) score++;
-      }
-      if (score > bestScore) {
-        bestScore = score;
-        best = a;
-      }
-    }
-    return best;
+    return resolveAccountFor(text, accounts);
   }
 
   Future<AccountModel> _getOrCreateUnknownAccount() async {
