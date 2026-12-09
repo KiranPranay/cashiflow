@@ -1,12 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:cashi_flow/domain/models/category_model.dart';
+import 'package:cashi_flow/domain/models/user_settings_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
+import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
+import 'package:cashi_flow/data/services/month_analysis_cache.dart';
+import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/presentation/analytics/analytics_screen.dart';
 
 TransactionModel _tx({
@@ -54,6 +59,8 @@ void main() {
     WidgetTester tester,
     List<TransactionModel> txs, {
     List<CategoryModel>? cats,
+    String? backendId,
+    MonthAnalysisCache? cache,
   }) async {
     // Tall enough that every card is built, so a finder failing means the card
     // is genuinely absent rather than merely scrolled out of the viewport.
@@ -66,9 +73,20 @@ void main() {
         transactionsStreamProvider.overrideWith((ref) => Stream.value(txs)),
         categoriesStreamProvider
             .overrideWith((ref) => Stream.value(cats ?? categories)),
+        accountsStreamProvider.overrideWith((ref) => Stream.value([
+              AccountModel(
+                  id: 'acc', name: 'Test Bank', type: 'Bank', balance: 0),
+            ])),
         // No on-device engine configured, so the app's own ranking of the
-        // insights stands and nothing asks a model anything.
-        userSettingsStreamProvider.overrideWith((ref) => Stream.value(null)),
+        // advice stands and nothing asks a model anything.
+        userSettingsStreamProvider.overrideWith((ref) => Stream.value(
+            backendId == null
+                ? null
+                : UserSettingsModel(localAiBackend: backendId))),
+        // Never the real preferences: an in-memory cache per test keeps them
+        // independent of each other and of the device.
+        monthAnalysisCacheProvider
+            .overrideWithValue(cache ?? InMemoryMonthAnalysisCache()),
       ],
       child: const MaterialApp(home: AnalyticsScreen()),
     ));
@@ -189,6 +207,152 @@ void main() {
     expect(inCardWith('Spent this month', find.text('₹4,321')), findsOneWidget);
     // A month already over is not projected forward.
     expect(find.text('Pace'), findsNothing);
+  });
+
+  testWidgets('rates the month and explains the parts of the score',
+      (tester) async {
+    await pump(tester, [
+      _tx(amount: 60000, at: onDay(1), type: 'Income'),
+      for (var d = 1; d <= 8; d++)
+        _tx(amount: 1000, at: onDay(d), categoryId: 'food', title: 'Shop \$d'),
+      _tx(amount: 9000, at: lastMonthDay(10), categoryId: 'food'),
+    ]);
+
+    expect(find.text('How the month went'), findsOneWidget);
+    // Every part of the score carries its reason, which is the only bit
+    // anybody can act on. Scoped to the rating card, because "Kept" is also
+    // the flow card's label for what the month held on to.
+    expect(inCardWith('How the month went', find.text('Kept')), findsOneWidget);
+    expect(find.textContaining('of what came in was kept'), findsOneWidget);
+    expect(find.text('Records'), findsOneWidget);
+  });
+
+  testWidgets('will not score a month with almost nothing in it',
+      (tester) async {
+    await pump(tester, [
+      _tx(amount: 100, at: onDay(2), categoryId: 'food'),
+      _tx(amount: 100, at: onDay(3), categoryId: 'food'),
+    ]);
+
+    expect(find.text('Not enough to judge'), findsOneWidget);
+    expect(find.textContaining('too few payments'), findsOneWidget);
+  });
+
+  testWidgets('gives advice with a figure in it and something to do',
+      (tester) async {
+    await pump(tester, [
+      _tx(amount: 20000, at: onDay(1), type: 'Income'),
+      for (var d = 1; d <= 8; d++)
+        _tx(amount: 3000, at: onDay(d), categoryId: 'food', title: 'Shop \$d'),
+      _tx(amount: 8000, at: lastMonthDay(10), categoryId: 'food'),
+    ]);
+
+    expect(find.text('What to do about it'), findsOneWidget);
+    // Rs.24,000 spent against Rs.20,000 in: the month is in the red, and that
+    // is the finding that leads.
+    expect(find.textContaining('more than it took in'), findsOneWidget);
+    expect(find.text('Analyse again'), findsOneWidget);
+  });
+
+  testWidgets('says the figures are its own when no engine is configured',
+      (tester) async {
+    await pump(tester, [
+      _tx(amount: 20000, at: onDay(1), type: 'Income'),
+      for (var d = 1; d <= 8; d++)
+        _tx(amount: 3000, at: onDay(d), categoryId: 'food', title: 'Shop \$d'),
+    ]);
+
+    expect(find.textContaining('Worked out on this phone from your own figures'),
+        findsOneWidget);
+  });
+
+  testWidgets('a thrifty month is reviewed without being nagged',
+      (tester) async {
+    await pump(tester, [
+      _tx(amount: 100000, at: onDay(1), type: 'Income'),
+      for (var d = 1; d <= 6; d++)
+        _tx(amount: 500, at: onDay(d), categoryId: 'travel', title: 'Bus \$d'),
+    ]);
+
+    expect(find.text('How the month went'), findsOneWidget);
+    expect(find.textContaining('more than it took in'), findsNothing);
+  });
+
+  group('with an on-device engine configured', () {
+    const channel = MethodChannel('com.weberq.cashiflow/localai');
+    late int calls;
+
+    setUp(() {
+      calls = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'generate') return null;
+        calls++;
+        // A finding that is real for this fixture but not the one the app
+        // ranked first, so a successful pick is visible as a reordering.
+        return 'one category dominates';
+      });
+    });
+
+    tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    List<TransactionModel> overspentMonth(DateTime Function(int) day) => [
+          _tx(amount: 20000, at: day(1), type: 'Income'),
+          for (var d = 1; d <= 8; d++)
+            _tx(amount: 3000, at: day(d), categoryId: 'food', title: 'Shop \$d'),
+        ];
+
+    testWidgets('credits the engine when it picked the lead', (tester) async {
+      await pump(tester, overspentMonth(onDay), backendId: 'taracore');
+      expect(calls, 1);
+      expect(find.textContaining('Tara Core picked this'), findsOneWidget);
+    });
+
+    testWidgets('does not ask again when the screen is rebuilt',
+        (tester) async {
+      await pump(tester, overspentMonth(onDay), backendId: 'taracore');
+      expect(calls, 1);
+
+      // A rebuild — a stream tick, a rotation, anything — must not spend the
+      // battery asking the same question again.
+      await tester.pump();
+      await tester.pumpAndSettle();
+      expect(calls, 1);
+    });
+
+    testWidgets('asks once per month, and not again on the way back',
+        (tester) async {
+      final cache = InMemoryMonthAnalysisCache();
+      await pump(
+        tester,
+        [...overspentMonth(onDay), ...overspentMonth(lastMonthDay)],
+        backendId: 'taracore',
+        cache: cache,
+      );
+      expect(calls, 1);
+
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.chevron_left));
+      await tester.pumpAndSettle();
+      expect(calls, 2, reason: 'the previous month is its own analysis');
+
+      // Back to where we started: already answered, so nothing is asked.
+      await tester.tap(find.widgetWithIcon(IconButton, Icons.chevron_right));
+      await tester.pumpAndSettle();
+      expect(calls, 2, reason: 'stepping back to a month already analysed');
+    });
+
+    testWidgets('asking again on purpose does consult the engine',
+        (tester) async {
+      await pump(tester, overspentMonth(onDay), backendId: 'taracore');
+      expect(calls, 1);
+
+      await tester.tap(find.text('Analyse again'));
+      await tester.pumpAndSettle();
+      expect(calls, 2);
+    });
   });
 
   testWidgets('cannot be moved past the current month', (tester) async {

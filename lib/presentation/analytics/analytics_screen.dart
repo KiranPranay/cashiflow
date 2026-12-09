@@ -1,13 +1,16 @@
 /// My Spending: what a month cost, where it went, and whether that is normal.
 ///
-/// The screen answers four questions in that order, because that is the order
+/// The screen answers five questions in that order, because that is the order
 /// they are asked in: how much went out this month, is that more or less than
-/// usual, what on, and to whom. Anything that did not help answer one of those
-/// is not here.
+/// usual, how well did the month go, what did it go on, and who to. Anything
+/// that did not help answer one of those is not here.
 ///
-/// Every figure comes from `domain/spending.dart`, which also decides what
-/// counts as spending in the first place — self transfers and credit card
-/// rotations do not. Nothing on this screen is estimated or illustrative.
+/// Every figure comes from `domain/spending.dart` and `domain/month_report.dart`,
+/// which also decide what counts as spending in the first place — self
+/// transfers and credit card rotations do not. Nothing on this screen is
+/// estimated or illustrative, and nothing on it was written by a model: the
+/// on-device model reads the month and chooses which advice leads, which is
+/// cached so it runs once per change rather than once per visit.
 library;
 
 import 'package:fl_chart/fl_chart.dart';
@@ -15,19 +18,28 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'package:cashi_flow/core/money.dart';
-import 'package:cashi_flow/data/services/insight_picker.dart';
 import 'package:cashi_flow/data/services/local_ai.dart';
+import 'package:cashi_flow/data/services/month_analysis_cache.dart';
+import 'package:cashi_flow/data/services/month_analyst.dart';
+import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
+import 'package:cashi_flow/domain/month_report.dart';
+import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
 import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
 import 'package:cashi_flow/domain/spending.dart';
-import 'package:cashi_flow/domain/spending_insights.dart';
+import 'package:cashi_flow/domain/spending_advice.dart';
 
 /// How many months the trend chart shows. Six fits across a phone without the
 /// labels colliding, and is long enough for a month to look unusual.
 const int _kTrendMonths = 6;
+
+/// Where a month's analysis is kept between visits. Overridden in tests with
+/// an in-memory one, so no test touches the real preferences.
+final monthAnalysisCacheProvider =
+    Provider<MonthAnalysisCache>((ref) => PrefsMonthAnalysisCache());
 
 class AnalyticsScreen extends ConsumerStatefulWidget {
   const AnalyticsScreen({super.key});
@@ -58,6 +70,7 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
   Widget build(BuildContext context) {
     final transactions = ref.watch(transactionsStreamProvider);
     final categories = ref.watch(categoriesStreamProvider);
+    final accounts = ref.watch(accountsStreamProvider);
     final settings = ref.watch(userSettingsStreamProvider);
     final backend = LocalAiBackend.fromId(settings.value?.localAiBackend);
 
@@ -67,8 +80,8 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
             style: TextStyle(fontWeight: FontWeight.w800)),
       ),
       body: transactions.when(
-        data: (txs) =>
-            _body(context, txs, categories.value ?? const [], backend),
+        data: (txs) => _body(context, txs, categories.value ?? const [],
+            accounts.value ?? const [], backend),
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => _Message(
           icon: Icons.error_outline,
@@ -83,24 +96,21 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
     BuildContext context,
     List<TransactionModel> txs,
     List<CategoryModel> categories,
+    List<AccountModel> accounts,
     LocalAiBackend? backend,
   ) {
     final asAt = _asAt;
-    final overview = overviewFor(txs, now: asAt);
-    final trend = monthlySpend(txs, upTo: asAt, months: _kTrendMonths);
-    final monthStart = startOfMonth(asAt);
-    final monthEnd = monthBefore(asAt, -1);
-    final byCategory = spendByCategory(txs, categories,
-        from: monthStart, to: monthEnd);
-    final payees = topMerchants(txs, from: monthStart, to: monthEnd);
-    final insights = candidateInsights(
-      overview: overview,
-      byCategory: byCategory,
-      payees: payees,
-      trend: trend,
+    final profile = profileFor(
+      transactions: txs,
+      categories: categories,
+      accounts: accounts,
+      now: asAt,
+      trendMonths: _kTrendMonths,
     );
+    final overview = profile.overview;
 
-    final nothingEver = trend.every((m) => m.spent == 0 && m.earned == 0);
+    final nothingEver =
+        profile.trend.every((m) => m.spent == 0 && m.earned == 0);
     if (nothingEver && overview.awaitingReview == 0) {
       return const _Message(
         icon: Icons.insights_outlined,
@@ -121,20 +131,21 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
           onForward: () => setState(() => _monthsBack--),
         ),
         _HeadlineCard(overview: overview),
-        if (insights.isNotEmpty)
-          _InsightCard(
-            // Keyed on the month so stepping back rebuilds the card rather
-            // than leaving the previous month's headline on screen.
-            key: ValueKey(monthStart),
-            candidates: insights,
-            backend: backend,
-          ),
+        _ReviewSection(
+          // Keyed on the month, so stepping back starts a fresh analysis
+          // rather than leaving the previous month's verdict on screen.
+          key: ValueKey(monthKeyOf(overview.month)),
+          profile: profile,
+          backend: backend,
+          cache: ref.read(monthAnalysisCacheProvider),
+        ),
         if (overview.isPartial && overview.spent > 0)
           _PaceCard(overview: overview),
-        _TrendCard(months: trend, highlight: trend.length - 1),
+        _TrendCard(months: profile.trend, highlight: profile.trend.length - 1),
         _FlowCard(overview: overview),
-        if (byCategory.isNotEmpty) _CategoryCard(rows: byCategory),
-        if (payees.isNotEmpty) _PayeeCard(rows: payees),
+        if (profile.categories.isNotEmpty)
+          _CategoryCard(rows: profile.categories),
+        if (profile.payees.isNotEmpty) _PayeeCard(rows: profile.payees),
       ],
     );
   }
@@ -292,51 +303,275 @@ class _ChangeChip extends StatelessWidget {
   }
 }
 
-// ───────────────────────────── what stands out ─────────────────────────────
+// ───────────────────────────── the month, reviewed ──────────────────────────
 
-/// The one observation worth reading first.
+/// How the month scored, and what to do about it.
 ///
-/// The app ranks the candidates itself and shows its own pick immediately, so
-/// the card is never blank and never waits. If an on-device model is configured
-/// it is then asked which of the same candidates is most useful, and its answer
-/// replaces the pick when it arrives. Every headline was computed from the
-/// ledger before the model saw it, so a slow, absent or odd answer costs the
-/// user nothing but a different true sentence.
-class _InsightCard extends StatefulWidget {
-  const _InsightCard({super.key, required this.candidates, this.backend});
+/// The rating and the advice are both computed from the ledger before anything
+/// else happens, so this appears filled in straight away. The on-device model
+/// is then asked which piece of advice fits the month best, and the answer is
+/// cached against a fingerprint of the month's figures: it runs when the month
+/// changes, not when the screen is opened. Returning to this screen costs
+/// nothing.
+class _ReviewSection extends StatefulWidget {
+  const _ReviewSection({
+    super.key,
+    required this.profile,
+    required this.cache,
+    this.backend,
+  });
 
-  /// Ranked best first by the app's own reckoning.
-  final List<SpendingInsight> candidates;
+  final MonthProfile profile;
+  final MonthAnalysisCache cache;
   final LocalAiBackend? backend;
 
   @override
-  State<_InsightCard> createState() => _InsightCardState();
+  State<_ReviewSection> createState() => _ReviewSectionState();
 }
 
-class _InsightCardState extends State<_InsightCard> {
-  late LeadInsight _lead;
+class _ReviewSectionState extends State<_ReviewSection> {
+  AnalysedMonth? _result;
+
+  /// The figures currently being analysed, and the ones already on screen.
+  ///
+  /// Both are tracked so a rebuild cannot restart an analysis that is already
+  /// running for the same month, and so a month that changes mid-flight is not
+  /// left showing the old verdict for ever. Keying on the figures rather than
+  /// on a flag is what makes both safe at once.
+  String? _inFlight;
+  String? _analysed;
+
+  /// Counts requests, so a slow answer that has been superseded is dropped
+  /// rather than overwriting a newer one.
+  int _generation = 0;
+
+  String get _fingerprint =>
+      monthFingerprint(widget.profile, backendId: widget.backend?.id);
+
+  bool get _working => _inFlight != null;
 
   @override
   void initState() {
     super.initState();
-    _lead = LeadInsight(widget.candidates.first, chosenByModel: false);
-    _askTheModel();
+    _analyse();
   }
 
-  Future<void> _askTheModel() async {
-    final picked = await pickLeadInsight(
-      candidates: widget.candidates,
+  @override
+  void didUpdateWidget(_ReviewSection old) {
+    super.didUpdateWidget(old);
+    final fingerprint = _fingerprint;
+    // Already shown, or already on its way: nothing to do. Without this a
+    // stream update during an analysis would cancel and restart the model
+    // call, which is the one thing this screen must not do repeatedly.
+    if (fingerprint == _analysed || fingerprint == _inFlight) return;
+    _analyse();
+  }
+
+  Future<void> _analyse({bool force = false}) async {
+    final generation = ++_generation;
+    final fingerprint = _fingerprint;
+
+    // The rules-only answer is immediate, so show it before waiting on
+    // anything. Nothing below replaces it with less than it already has.
+    setState(() {
+      _inFlight = fingerprint;
+      _result = AnalysedMonth(
+        rating: rateMonth(widget.profile),
+        advice: adviceFor(widget.profile),
+        chosenByModel: false,
+        analysedAt: null,
+        fromCache: false,
+      );
+    });
+
+    final analysed = await analyseMonth(
+      profile: widget.profile,
+      cache: widget.cache,
       backend: widget.backend,
+      force: force,
     );
-    // The screen may have moved to another month while the model was thinking.
-    if (!mounted || picked == null) return;
-    setState(() => _lead = picked);
+    if (!mounted || generation != _generation) return;
+
+    setState(() {
+      _result = analysed;
+      _analysed = fingerprint;
+      _inFlight = null;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
+    final result = _result;
+    if (result == null) return const SizedBox.shrink();
+
+    return Column(
+      children: [
+        if (result.rating.components.isNotEmpty)
+          _RatingCard(rating: result.rating),
+        if (result.advice.isNotEmpty)
+          _AdviceCard(
+            result: result,
+            backend: widget.backend,
+            working: _working,
+            onAnalyseAgain: () => _analyse(force: true),
+          ),
+      ],
+    );
+  }
+}
+
+/// The month's score, and the parts that made it.
+///
+/// The components are shown weakest first, because the lowest one is the only
+/// part of a score anybody can act on. A bare number out of 100 is a judgement
+/// without a reason, which is worth less than no number at all.
+class _RatingCard extends StatelessWidget {
+  const _RatingCard({required this.rating});
+
+  final MonthRating rating;
+
+  @override
+  Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final insight = _lead.insight;
+    final score = rating.score;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                _ScoreRing(score: score),
+                const SizedBox(width: 18),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('How the month went',
+                          style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSurfaceVariant)),
+                      const SizedBox(height: 4),
+                      Text(rating.band,
+                          style: const TextStyle(
+                              fontSize: 22, fontWeight: FontWeight.w800)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            if (score == null) ...[
+              const SizedBox(height: 14),
+              Text(
+                'There are too few payments this month to score it fairly. '
+                'The parts below are still measured.',
+                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+              ),
+            ],
+            const SizedBox(height: 20),
+            for (final part in rating.components) ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(part.name,
+                        style: const TextStyle(
+                            fontSize: 14, fontWeight: FontWeight.w700)),
+                  ),
+                  Text('${(part.score * 100).round()}',
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          color: _tone(scheme, part.score))),
+                ],
+              ),
+              const SizedBox(height: 6),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: LinearProgressIndicator(
+                  value: part.score,
+                  minHeight: 6,
+                  backgroundColor: scheme.onSurface.withValues(alpha: 0.06),
+                  valueColor: AlwaysStoppedAnimation<Color>(
+                      _tone(scheme, part.score)),
+                ),
+              ),
+              const SizedBox(height: 6),
+              Text(part.note,
+                  style:
+                      TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
+              const SizedBox(height: 18),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Colour by how well the part scored, not by what it measures.
+  static Color _tone(ColorScheme scheme, double score) {
+    if (score >= 0.66) return scheme.primary;
+    if (score >= 0.33) return scheme.tertiary;
+    return scheme.error;
+  }
+}
+
+class _ScoreRing extends StatelessWidget {
+  const _ScoreRing({required this.score});
+
+  final int? score;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final value = score == null ? 0.0 : score! / 100;
+
+    return SizedBox(
+      width: 64,
+      height: 64,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          SizedBox.expand(
+            child: CircularProgressIndicator(
+              value: value,
+              strokeWidth: 6,
+              backgroundColor: scheme.onSurface.withValues(alpha: 0.08),
+              valueColor: AlwaysStoppedAnimation<Color>(
+                  _RatingCard._tone(scheme, value)),
+            ),
+          ),
+          Text(
+            score == null ? '—' : '$score',
+            style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// What to do about the month: the lead suggestion in full, the rest to hand.
+class _AdviceCard extends StatelessWidget {
+  const _AdviceCard({
+    required this.result,
+    required this.working,
+    required this.onAnalyseAgain,
+    this.backend,
+  });
+
+  final AnalysedMonth result;
+  final bool working;
+  final VoidCallback onAnalyseAgain;
+  final LocalAiBackend? backend;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final lead = result.lead!;
+    final rest = result.advice.skip(1).take(2).toList();
 
     return Card(
       color: scheme.primaryContainer,
@@ -350,41 +585,122 @@ class _InsightCardState extends State<_InsightCard> {
                 Icon(Icons.lightbulb_outline,
                     size: 18, color: scheme.onPrimaryContainer),
                 const SizedBox(width: 8),
-                Text('What stands out',
+                Text('What to do about it',
                     style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
                         color: scheme.onPrimaryContainer)),
+                const Spacer(),
+                if (working)
+                  SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(
+                          scheme.onPrimaryContainer.withValues(alpha: 0.5)),
+                    ),
+                  ),
               ],
             ),
             const SizedBox(height: 14),
             Text(
-              insight.headline,
+              lead.observation,
               style: TextStyle(
-                  fontSize: 19,
+                  fontSize: 17,
                   fontWeight: FontWeight.w800,
-                  height: 1.25,
+                  height: 1.3,
                   color: scheme.onPrimaryContainer),
             ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 10),
             Text(
-              insight.detail,
+              lead.action,
               style: TextStyle(
                   fontSize: 13,
-                  color: scheme.onPrimaryContainer.withValues(alpha: 0.8)),
+                  height: 1.45,
+                  color: scheme.onPrimaryContainer.withValues(alpha: 0.85)),
             ),
-            if (_lead.chosenByModel) ...[
-              const SizedBox(height: 14),
-              Text(
-                'Picked out on this phone by ${widget.backend!.label}.',
-                style: TextStyle(
-                    fontSize: 11,
-                    color: scheme.onPrimaryContainer.withValues(alpha: 0.7)),
-              ),
+            if (rest.isNotEmpty) ...[
+              const SizedBox(height: 18),
+              Divider(
+                  height: 1,
+                  color: scheme.onPrimaryContainer.withValues(alpha: 0.15)),
+              for (final advice in rest)
+                Theme(
+                  // The default divider on an expansion tile fights the card's
+                  // own one, and there is nothing to separate here.
+                  data: Theme.of(context)
+                      .copyWith(dividerColor: Colors.transparent),
+                  child: ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    childrenPadding: const EdgeInsets.only(bottom: 12),
+                    iconColor: scheme.onPrimaryContainer,
+                    collapsedIconColor:
+                        scheme.onPrimaryContainer.withValues(alpha: 0.7),
+                    title: Text(
+                      advice.observation,
+                      style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: scheme.onPrimaryContainer),
+                    ),
+                    children: [
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          advice.action,
+                          style: TextStyle(
+                              fontSize: 12,
+                              height: 1.45,
+                              color: scheme.onPrimaryContainer
+                                  .withValues(alpha: 0.85)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
             ],
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(child: _provenance(context)),
+                TextButton(
+                  onPressed: working ? null : onAnalyseAgain,
+                  style: TextButton.styleFrom(
+                      foregroundColor: scheme.onPrimaryContainer,
+                      padding: const EdgeInsets.symmetric(horizontal: 8)),
+                  child: const Text('Analyse again'),
+                ),
+              ],
+            ),
           ],
         ),
       ),
+    );
+  }
+
+  /// Says plainly where this came from, and when. The cache is the reason the
+  /// screen is cheap to open, so it is worth being open about.
+  Widget _provenance(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final style = TextStyle(
+        fontSize: 11, color: scheme.onPrimaryContainer.withValues(alpha: 0.7));
+
+    final at = result.analysedAt;
+    if (!result.chosenByModel || at == null) {
+      return Text(
+        backend == null
+            ? 'Worked out on this phone from your own figures.'
+            : 'Ranked from your own figures; ${backend!.label} did not weigh '
+                'in this time.',
+        style: style,
+      );
+    }
+    return Text(
+      '${backend!.label} picked this out of ${result.advice.length} findings '
+      '${result.fromCache ? 'on' : 'just now,'} '
+      '${result.fromCache ? formatDay(at) : formatTime(at)}.',
+      style: style,
     );
   }
 }
