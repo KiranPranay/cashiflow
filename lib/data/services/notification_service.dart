@@ -9,6 +9,7 @@ import 'package:cashi_flow/domain/account_routing.dart';
 import 'package:cashi_flow/data/services/background_screening.dart';
 import 'package:cashi_flow/data/services/local_ai.dart';
 import 'package:cashi_flow/data/services/local_categoriser.dart';
+import 'package:cashi_flow/data/services/local_screener.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
@@ -146,6 +147,8 @@ class NotificationService {
     final accounts = await _accountRepo.watchAccounts().first;
     final categories = await _categoryRepo.watchCategories().first;
 
+    final backend = _backend(settings);
+
     // ── Pass 1: deterministic, on-device. Drops obvious promos for free. ──
     // Items the background isolate already judged carry their verdict with
     // them; those skip straight to being written, so opening the app after a
@@ -163,19 +166,38 @@ class NotificationService {
         survivors.add(_Candidate(
           data: data,
           local: screenNotification(rawTitle, rawText),
+          note: alreadyScreened.screeningNote,
         ));
         continue;
       }
 
       final local = screenNotification(rawTitle, rawText);
-      if (local.verdict == ScreenVerdict.rejected) {
+
+      // Where the rules were undecided, or threw something away on a veto that
+      // can be appealed, the model on the device gets a reading. What it is
+      // allowed to change is bounded in [screenWithModel]; the short of it is
+      // that it can move a capture into or out of the review inbox and nowhere
+      // else.
+      final decision = await screenWithModel(
+        rawTitle: rawTitle,
+        rawText: rawText,
+        verdict: local.verdict,
+        rejectReason: local.rejectReason,
+        hasAmount: (local.amount ?? 0) > 0,
+        backend: backend,
+      );
+
+      final dropped = decision.action == ScreenAction.drop ||
+          (local.verdict == ScreenVerdict.rejected &&
+              decision.action != ScreenAction.review);
+      if (dropped) {
         final preview = normalizeNotificationText('$rawTitle $rawText');
-        print('Rejected locally (${local.rejectReason}): '
+        print('Rejected locally (${decision.note ?? local.rejectReason}): '
             '${preview.length > 60 ? preview.substring(0, 60) : preview}');
         if (id != null) handled.add(id);
         continue;
       }
-      survivors.add(_Candidate(data: data, local: local));
+      survivors.add(_Candidate(data: data, local: local, note: decision.note));
     }
     if (survivors.isEmpty) return handled;
 
@@ -187,7 +209,6 @@ class NotificationService {
     // not asked. They are asked only to place a merchant the keyword list does
     // not recognise, which is a short multiple-choice question and the shape
     // they handle well.
-    final backend = _backend(settings);
     final resolvedCategories = <int, CategorySuggestion>{};
     for (var i = 0; i < survivors.length; i++) {
       final pre = preScreened[i];
@@ -372,6 +393,7 @@ class NotificationService {
       rawNotificationText: '$rawTitle : $rawText',
       isSelfTransfer: isSelfTransfer,
       categoryGuessed: suggestion.needsConfirming,
+      screeningNote: c.note,
     );
 
     try {
@@ -549,13 +571,17 @@ class NotificationService {
   }
 }
 
-/// A notification that survived the deterministic gate, paired with what that
-/// pass managed to extract.
+/// A notification that survived screening, paired with what that pass managed
+/// to extract and with anything the on-device model said about it.
 class _Candidate {
   final Map<String, String> data;
   final LocalScreenResult local;
 
-  _Candidate({required this.data, required this.local});
+  /// The model's reading, in the user's words, when it had one. Kept on the
+  /// row so the review inbox can say why this is in front of them.
+  final String? note;
+
+  _Candidate({required this.data, required this.local, this.note});
 }
 
 final notificationServiceProvider = Provider<NotificationService>((ref) {

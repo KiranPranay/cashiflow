@@ -54,6 +54,15 @@ class TransactionModel extends HiveObject {
   @HiveField(13, defaultValue: false)
   final bool categoryGuessed;
 
+  /// What the on-device model made of the notification, when it was asked.
+  ///
+  /// Kept because the review inbox shows the reasoning behind a row, not just
+  /// the row. A capture the rules could not settle and the model read as a real
+  /// payment is a different thing to answer than one nobody has an opinion
+  /// about, and the user cannot tell the two apart unless it is written down.
+  @HiveField(14)
+  final String? screeningNote;
+
   TransactionModel({
     required this.id,
     required this.amount,
@@ -69,6 +78,7 @@ class TransactionModel extends HiveObject {
     this.rawNotificationText,
     this.isSelfTransfer = false,
     this.categoryGuessed = false,
+    this.screeningNote,
   });
 
   TransactionModel copyWith({
@@ -86,6 +96,7 @@ class TransactionModel extends HiveObject {
     String? rawNotificationText,
     bool? isSelfTransfer,
     bool? categoryGuessed,
+    String? screeningNote,
   }) {
     return TransactionModel(
       id: id ?? this.id,
@@ -102,6 +113,7 @@ class TransactionModel extends HiveObject {
       rawNotificationText: rawNotificationText ?? this.rawNotificationText,
       isSelfTransfer: isSelfTransfer ?? this.isSelfTransfer,
       categoryGuessed: categoryGuessed ?? this.categoryGuessed,
+      screeningNote: screeningNote ?? this.screeningNote,
     );
   }
 }

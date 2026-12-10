@@ -250,6 +250,8 @@ class _ReviewCard extends ConsumerWidget {
                 ],
               ),
 
+            ScreeningNoteView(note: tx.screeningNote, dense: true),
+
             if (reasons.isNotEmpty) ...[
               const SizedBox(height: 10),
               for (final reason in reasons)

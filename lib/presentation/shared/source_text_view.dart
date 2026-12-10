@@ -1,4 +1,5 @@
-/// The notification a capture was read from, on screen.
+/// The evidence behind an unconfirmed capture, on screen: the notification it
+/// was read from, and what the model on the device made of it.
 ///
 /// Every judgement about an unconfirmed payment comes down to one question:
 /// what did the message actually say? Without it the user is being asked to
@@ -146,6 +147,47 @@ class _SourceTextViewState extends State<SourceTextView> {
                 ],
               );
             },
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// What the on-device model read a notification as, when it was asked.
+///
+/// Shown under the message rather than instead of it. A reading is only worth
+/// anything next to the words it was made from — and it is the reason a row the
+/// rules threw away is in front of the user at all, so saying nothing would
+/// leave them wondering why an advert is in their inbox.
+class ScreeningNoteView extends StatelessWidget {
+  const ScreeningNoteView({super.key, required this.note, this.dense = false});
+
+  final String? note;
+  final bool dense;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = note?.trim() ?? '';
+    if (text.isEmpty) return const SizedBox.shrink();
+    final scheme = Theme.of(context).colorScheme;
+
+    return Padding(
+      padding: EdgeInsets.only(top: dense ? 8 : 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(Icons.auto_awesome_outlined,
+              size: 14, color: scheme.onSurfaceVariant),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              text,
+              style: TextStyle(
+                  fontSize: 12,
+                  fontStyle: FontStyle.italic,
+                  color: scheme.onSurfaceVariant),
+            ),
           ),
         ],
       ),

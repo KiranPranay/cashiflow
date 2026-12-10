@@ -246,6 +246,7 @@ class _TransactionEditorDialogState extends ConsumerState<TransactionEditorDialo
             if (_isReview) ...[
               if (widget.tx.rawNotificationText?.trim().isNotEmpty ?? false)
                 SourceTextView(text: widget.tx.rawNotificationText!),
+              ScreeningNoteView(note: widget.tx.screeningNote),
               ..._reasonNotes(context),
               const SizedBox(height: 16),
             ],

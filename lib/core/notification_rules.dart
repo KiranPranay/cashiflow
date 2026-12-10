@@ -67,9 +67,15 @@ final List<RegExp> kTransactionPatterns = [
       caseSensitive: false),
 ];
 
-/// Hard vetoes. Any hit means "not a completed transaction", even when an
-/// amount is present. Each entry below was derived from a real false positive.
-final List<RegExp> kVetoPatterns = [
+/// Vetoes that settle the question. Each of these says the money has *not*
+/// moved — not that the message looks like marketing, but that it describes an
+/// authorisation, an obligation, or an attempt that failed.
+///
+/// Kept apart from the rest because nothing may argue with them. An on-device
+/// model is allowed a second opinion on a notification the softer vetoes threw
+/// away (see [isHardVeto]); it is not allowed one here, where the text itself
+/// says no payment happened.
+final List<RegExp> kHardVetoPatterns = [
   // ── OTP: the payment has NOT completed yet ──
   RegExp(r'\botp\b', caseSensitive: false),
   RegExp(r'\bone[- ]time password\b', caseSensitive: false),
@@ -118,7 +124,17 @@ final List<RegExp> kVetoPatterns = [
       caseSensitive: false),
   RegExp(r'\binsufficient (?:balance|funds)\b', caseSensitive: false),
   RegExp(r'\bwill be attempted\b', caseSensitive: false),
+];
 
+/// Vetoes that describe what a message is *about*: an advert, an order update,
+/// a statement, a sales pitch. Each was derived from a real false positive and
+/// each is right nearly always — but a genuine payment can be phrased in these
+/// words too ("Your a/c was charged Rs.499. Invoice attached."), and when no
+/// accept pattern fires that payment is thrown away.
+///
+/// So these are the ones a reasoning model on the device is allowed to appeal
+/// against, and only as far as the review inbox.
+final List<RegExp> kSoftVetoPatterns = [
   // ── Offers and marketing ──
   // Cashback being dangled, not cashback received. The accept patterns above
   // take the ones that landed.
@@ -199,6 +215,22 @@ final List<RegExp> kVetoPatterns = [
   RegExp(r'\b(?:avail|choose|select|convert)\b.{0,20}\bemi\b',
       caseSensitive: false),
 ];
+
+/// Every veto, hard ones first. This is the list the screen applies and the
+/// list the native Kotlin gate mirrors, in this order.
+final List<RegExp> kVetoPatterns = [
+  ...kHardVetoPatterns,
+  ...kSoftVetoPatterns,
+];
+
+/// Whether [rejectReason] — the pattern source [LocalScreenResult] reports —
+/// names a veto that cannot be appealed.
+///
+/// Hard vetoes come first in [kVetoPatterns] and the screen reports the first
+/// one that matched, so a soft reason means no hard veto fired at all.
+bool isHardVeto(String? rejectReason) =>
+    rejectReason != null &&
+    kHardVetoPatterns.any((r) => r.pattern == rejectReason);
 
 /// Amount, allowing Indian grouping ("1,00,000") and an optional paise part.
 final RegExp kAmountRe =
@@ -318,21 +350,23 @@ LocalScreenResult screenNotification(String rawTitle, String rawText) {
   final hits = kTransactionPatterns.where((r) => r.hasMatch(text)).toList();
 
   final ScreenVerdict verdict;
+  String? rejectReason;
   if (hits.isNotEmpty && veto.isEmpty) {
     verdict = ScreenVerdict.transaction;
   } else if (veto.isNotEmpty && hits.isEmpty) {
-    // Nothing looks like a completed payment and at least one veto fired:
-    // drop it without spending a network call.
-    return LocalScreenResult(
-      verdict: ScreenVerdict.rejected,
-      rejectReason: veto.first.pattern,
-    );
+    // Nothing looks like a completed payment and at least one veto fired.
+    verdict = ScreenVerdict.rejected;
+    rejectReason = veto.first.pattern;
   } else {
     // No signal either way, or a veto conflicting with a transaction pattern
-    // (e.g. a real debit whose text also mentions "cashback"). Let AI decide.
+    // (e.g. a real debit whose text also mentions "cashback").
     verdict = ScreenVerdict.unsure;
   }
 
+  // The fields are read even out of a rejection. A soft veto is appealable (see
+  // [isHardVeto]), and an appeal that wins has to have something to record —
+  // this used to return the verdict alone, so a capture brought back arrived
+  // with no amount and was skipped as unparseable.
   final amount = movedAmountIn(text);
 
   final lower = text.toLowerCase();
@@ -342,6 +376,7 @@ LocalScreenResult screenNotification(String rawTitle, String rawText) {
 
   return LocalScreenResult(
     verdict: verdict,
+    rejectReason: rejectReason,
     amount: amount,
     type: type,
     merchant: kCounterpartyRe.firstMatch(text)?.group(1)?.trim() ?? '',

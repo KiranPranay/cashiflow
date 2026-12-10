@@ -21,6 +21,7 @@ import 'package:flutter/widgets.dart';
 import 'package:cashi_flow/core/notification_rules.dart';
 import 'package:cashi_flow/data/services/local_ai.dart';
 import 'package:cashi_flow/data/services/local_categoriser.dart';
+import 'package:cashi_flow/data/services/local_screener.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 
@@ -41,11 +42,18 @@ class ScreenedKeys {
   /// '1' when the keyword list and the model independently agreed. Only then
   /// does the app file the category without asking.
   static const categoryAgreed = 's_categoryAgreed';
+
+  /// What the model made of the notification, in the user's words, when it was
+  /// asked. Travels so the app does not ask the same question twice.
+  static const screeningNote = 's_screeningNote';
 }
 
-/// What a background pass worked out about a capture. Deliberately small: the
-/// decision of whether something is a payment at all belongs to the rules, not
-/// to a model, so only the enrichment travels.
+/// What a background pass worked out about a capture.
+///
+/// Whether something is a payment at all is still the rules' decision; the
+/// model only gets the reading they could not settle, and only within the
+/// bounds set out in [local_screener]. What travels is the enrichment and, when
+/// there was one, the sentence explaining why this capture is still here.
 class ScreenedItem {
   final String? merchant;
   final String? categoryId;
@@ -53,10 +61,13 @@ class ScreenedItem {
   /// True when both methods reached [categoryId] independently.
   final bool categoryAgreed;
 
+  final String? screeningNote;
+
   const ScreenedItem({
     this.merchant,
     this.categoryId,
     this.categoryAgreed = false,
+    this.screeningNote,
   });
 }
 
@@ -154,10 +165,26 @@ Future<void> screenQueuedNotifications() async {
     if (done >= kScreenBatchSize) break;
     final id = item['messageId'];
 
-    // The rules decide whether this is a payment. Local models were measurably
-    // worse at that call than these patterns, so they are not consulted for it.
-    final local = screenNotification(item['rawTitle'] ?? '', item['rawText'] ?? '');
-    if (local.verdict == ScreenVerdict.rejected) {
+    // The rules decide whether this is a payment; where they could not, or
+    // where they threw one away on a veto that can be appealed, the model is
+    // asked to read it. There is nobody waiting here, so it gets the longer
+    // budget.
+    final rawTitle = item['rawTitle'] ?? '';
+    final rawText = item['rawText'] ?? '';
+    final local = screenNotification(rawTitle, rawText);
+    final decision = await screenWithModel(
+      rawTitle: rawTitle,
+      rawText: rawText,
+      verdict: local.verdict,
+      rejectReason: local.rejectReason,
+      hasAmount: (local.amount ?? 0) > 0,
+      backend: context.backend,
+      timeout: kBackgroundTimeout,
+    );
+
+    if (decision.action == ScreenAction.drop ||
+        (local.verdict == ScreenVerdict.rejected &&
+            decision.action != ScreenAction.review)) {
       await _drop(id);
       continue;
     }
@@ -179,6 +206,7 @@ Future<void> screenQueuedNotifications() async {
         ScreenedKeys.merchant: merchant,
         ScreenedKeys.categoryId: category.category?.id ?? '',
         ScreenedKeys.categoryAgreed: category.agreed ? '1' : '0',
+        ScreenedKeys.screeningNote: decision.note ?? '',
       },
     });
     done++;
@@ -205,6 +233,7 @@ ScreenedItem? screenedItemFrom(Map<String, String> queued) {
     merchant: text(ScreenedKeys.merchant),
     categoryId: text(ScreenedKeys.categoryId),
     categoryAgreed: queued[ScreenedKeys.categoryAgreed] == '1',
+    screeningNote: text(ScreenedKeys.screeningNote),
   );
 }
 
