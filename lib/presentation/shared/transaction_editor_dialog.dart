@@ -11,6 +11,8 @@ import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/presentation/shared/searchable_picker.dart';
 import 'package:cashi_flow/presentation/shared/creation_dialogs.dart';
+import 'package:cashi_flow/presentation/shared/source_text_view.dart';
+import 'package:cashi_flow/domain/review_reasons.dart';
 
 class TransactionEditorDialog extends ConsumerStatefulWidget {
   final TransactionModel tx;
@@ -32,6 +34,67 @@ class _TransactionEditorDialogState extends ConsumerState<TransactionEditorDialo
   String _type = 'Expense';
 
   bool get _isManual => widget.tx.rawNotificationText == null || widget.tx.rawNotificationText!.isEmpty;
+
+  bool get _isReview => widget.tx.status == 'needs_review';
+
+  /// What the app could not settle, in the same words the inbox uses.
+  List<Widget> _reasonNotes(BuildContext context) {
+    final reasons = reviewReasonsFor(widget.tx);
+    if (reasons.isEmpty) return const [];
+    final scheme = Theme.of(context).colorScheme;
+    return [
+      const SizedBox(height: 12),
+      for (final reason in reasons)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(
+                reason.blocking
+                    ? Icons.error_outline_rounded
+                    : Icons.info_outline_rounded,
+                size: 14,
+                color: reason.blocking ? scheme.error : scheme.onSurfaceVariant,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  reason.summary,
+                  style: TextStyle(
+                      fontSize: 12,
+                      color: reason.blocking
+                          ? scheme.error
+                          : scheme.onSurfaceVariant),
+                ),
+              ),
+            ],
+          ),
+        ),
+    ];
+  }
+
+  /// Marks the capture as never having been a payment.
+  ///
+  /// Cancelled rather than deleted: the row counts towards nothing and shows
+  /// nowhere, but it stays in the ledger so the duplicate check still
+  /// recognises the notification if the phone re-posts it. A deleted promo
+  /// used to come straight back.
+  Future<void> _notAPayment() async {
+    final repo = ref.read(transactionRepositoryProvider);
+    final tx = widget.tx;
+    await repo.updateTransaction(tx.copyWith(
+      status: 'cancelled',
+      description: 'Marked as not a payment during review.',
+    ));
+    if (!mounted) return;
+    context.pop();
+    showUndoBar(
+      context,
+      message: 'Dropped "${tx.title}". It will not count towards anything.',
+      onUndo: () => repo.updateTransaction(tx),
+    );
+  }
 
   @override
   void initState() {
@@ -98,7 +161,6 @@ class _TransactionEditorDialogState extends ConsumerState<TransactionEditorDialo
     }
 
     final repo = ref.read(transactionRepositoryProvider);
-    final accRepo = ref.read(accountRepositoryProvider);
 
     double newAmount = widget.tx.amount;
     if (_isManual) {
@@ -178,6 +240,15 @@ class _TransactionEditorDialogState extends ConsumerState<TransactionEditorDialo
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            // A review is a judgement about a notification, so the
+            // notification comes first. Everything below is the app's reading
+            // of it, which is the thing being checked.
+            if (_isReview) ...[
+              if (widget.tx.rawNotificationText?.trim().isNotEmpty ?? false)
+                SourceTextView(text: widget.tx.rawNotificationText!),
+              ..._reasonNotes(context),
+              const SizedBox(height: 16),
+            ],
             SegmentedButton<String>(
               segments: const [
                 ButtonSegment(value: 'Expense', label: Text('Exp'), icon: Icon(Icons.arrow_upward)),
@@ -322,12 +393,13 @@ class _TransactionEditorDialogState extends ConsumerState<TransactionEditorDialo
       ),
       actions: [
         TextButton(
-          onPressed: _discard, 
-          child: Text(widget.tx.status == 'needs_review' ? 'Discard' : 'Delete', style: const TextStyle(color: Colors.red))
+          onPressed: _isReview ? _notAPayment : _discard,
+          child: Text(_isReview ? 'Not a payment' : 'Delete',
+              style: const TextStyle(color: Colors.red)),
         ),
         FilledButton(
-          onPressed: () => _confirm(accounts, categories), 
-          child: Text(widget.tx.status == 'needs_review' ? 'Verify & Save' : 'Save Changes')
+          onPressed: () => _confirm(accounts, categories),
+          child: Text(_isReview ? 'Verify & Save' : 'Save Changes'),
         ),
       ],
     );
