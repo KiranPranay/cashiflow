@@ -40,29 +40,36 @@ import 'package:cashi_flow/data/services/local_ai.dart';
 /// since a backend without grammar support will pad it.
 enum ScreenKind {
   /// Money has already left or arrived in one of the user's accounts.
-  completedPayment('a completed payment'),
+  completedPayment('payment', 'a completed payment'),
 
   /// An advert, an offer, a reward, a sales pitch.
-  promotion('an advert or offer'),
+  promotion('advert', 'an advert or offer'),
 
   /// A bill or instalment that is only due, or a request to pay.
-  reminder('a reminder to pay something'),
+  reminder('reminder', 'a reminder to pay something'),
 
   /// An attempt that did not go through, or has not yet.
-  failedOrPending('a payment that did not go through'),
+  failedOrPending('failed', 'a payment that did not go through'),
 
   /// Anything else: a delivery update, a statement, a chat message.
-  somethingElse('not about a payment at all');
+  somethingElse('other', 'not about a payment at all');
 
-  const ScreenKind(this.label);
+  const ScreenKind(this.choice, this.label);
 
-  /// The wording offered to the model and shown back to the user, so the two
-  /// can never drift apart.
+  /// The single word the model answers with.
+  ///
+  /// One word on purpose, and measured: on a Pixel 9a the engine generates
+  /// around 0.8 tokens a second, so the four-token phrase this used to be cost
+  /// five seconds of an answer that carries one bit of meaning. A capture is
+  /// read in about half the time now.
+  final String choice;
+
+  /// The same answer in the words the user reads, on the row and in the inbox.
   final String label;
 }
 
 /// The options, in the order they are offered.
-List<String> get kScreenChoices => [for (final k in ScreenKind.values) k.label];
+List<String> get kScreenChoices => [for (final k in ScreenKind.values) k.choice];
 
 /// The question put to the model.
 ///
@@ -72,16 +79,15 @@ List<String> get kScreenChoices => [for (final k in ScreenKind.values) k.label];
 /// evidence, and trimming it is how the useful half gets lost.
 String buildScreeningPrompt(String text) {
   final buffer = StringBuffer()
-    ..writeln('Read this notification from an Indian bank or payment app.')
-    ..writeln('Decide what it is. Money that has already moved out of or into '
-        'the account is a completed payment. An offer, a reward, a reminder, '
-        'a delivery update or a failed attempt is not.')
-    ..writeln('Answer with one option exactly as written.')
-    ..writeln();
-  for (final choice in kScreenChoices) {
-    buffer.writeln('- $choice');
-  }
-  buffer
+    ..writeln('A notification from an Indian bank or payment app.')
+    ..writeln('Has money already left or arrived in the account?')
+    ..writeln()
+    ..writeln('Answer with one word:')
+    ..writeln('- payment: money has already moved')
+    ..writeln('- advert: an offer, a reward, a sales pitch')
+    ..writeln('- reminder: a bill due, or a request to pay')
+    ..writeln('- failed: did not go through, or has not yet')
+    ..writeln('- other: a delivery, a statement, anything else')
     ..writeln()
     ..writeln('Notification:')
     ..writeln(text.trim())
@@ -96,10 +102,14 @@ ScreenKind? matchScreeningReply(String? reply) {
   final answer = reply?.trim().toLowerCase();
   if (answer == null || answer.isEmpty) return null;
   for (final kind in ScreenKind.values) {
-    if (answer == kind.label) return kind;
+    if (answer == kind.choice || answer == kind.label) return kind;
   }
+  // A backend without grammar support wraps its answer in a sentence.
   for (final kind in ScreenKind.values) {
     if (answer.contains(kind.label)) return kind;
+  }
+  for (final kind in ScreenKind.values) {
+    if (RegExp('\\b${kind.choice}\\b').hasMatch(answer)) return kind;
   }
   return null;
 }
@@ -226,9 +236,9 @@ Future<ScreenKind?> readWithModel({
   final reply = await LocalAi.generate(
     backend: backend,
     prompt: buildScreeningPrompt(clean),
-    // Long enough for the longest option and nothing more. A reasoning model
-    // given room writes its reasoning out instead of answering.
-    maxTokens: 12,
+    // One word. A reasoning model given room writes its reasoning out
+    // instead of answering, and every token costs about a second here.
+    maxTokens: 4,
     timeout: timeout,
     choices: kScreenChoices,
   );

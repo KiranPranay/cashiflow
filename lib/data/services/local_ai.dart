@@ -13,6 +13,8 @@
 /// a short multiple-choice question, which is the shape small models handle best.
 library;
 
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
@@ -77,11 +79,15 @@ const MethodChannel _channel = MethodChannel('com.weberq.cashiflow/localai');
 /// while appearing to be switched on.
 const Duration kColdStartBudget = Duration(seconds: 75);
 
-/// What an answer costs once the model is resident: about a second, so this is
-/// mostly a guard against a wedged engine stalling a long queue. Only the first
-/// item in a batch pays [kColdStartBudget]; the rest come back in around a
-/// second each.
-const Duration kWarmBudget = Duration(seconds: 15);
+/// What an answer costs once the model is resident, so this is mostly a guard
+/// against a wedged engine stalling a long queue. Only the first item in a
+/// batch pays [kColdStartBudget].
+///
+/// Measured on a Pixel 9a with Qwen 3.5 resident: a screening question is
+/// around 145 prompt tokens and comes back in nine seconds, which left the old
+/// fifteen-second budget with almost nothing in hand — a slightly longer
+/// notification timed out, and a timeout here means no opinion at all.
+const Duration kWarmBudget = Duration(seconds: 30);
 
 /// With the app closed there is nobody waiting, so a slow answer still beats no
 /// answer.
@@ -139,22 +145,40 @@ class LocalAi {
     Duration? timeout,
     List<String>? choices,
   }) async {
-    try {
-      final reply = await _channel.invokeMethod<String>('generate', {
-        'backend': backend.id,
-        'prompt': prompt,
-        'maxTokens': maxTokens,
-        'temperature': temperature,
-        // Tara Core turns this into a grammar, so the reply is exactly one of
-        // these strings and there is nothing to parse.
-        'choices': choices,
-      }).timeout(timeout ?? _budget);
-      _lastAnswer = DateTime.now();
-      return reply;
-    } catch (e) {
-      debugPrint('On-device model did not answer: $e');
-      return null;
+    final budget = timeout ?? _budget;
+    // Twice, because asking again is nearly free and losing the answer is not.
+    //
+    // Observed on the device: a question sent straight after a successful one
+    // came back in seventy milliseconds with "llama_decode failed on prompt",
+    // and the same question asked a moment later was answered normally. The
+    // engine needs a breath between generations, and a capture that goes
+    // unread because of that is an advert left sitting in the inbox.
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final reply = await _channel.invokeMethod<String>('generate', {
+          'backend': backend.id,
+          'prompt': prompt,
+          'maxTokens': maxTokens,
+          'temperature': temperature,
+          // Tara Core turns this into a grammar, so the reply is exactly one of
+          // these strings and there is nothing to parse.
+          'choices': choices,
+        }).timeout(budget);
+        _lastAnswer = DateTime.now();
+        return reply;
+      } on TimeoutException catch (e) {
+        // Out of time is out of time; asking again only spends more of it.
+        debugPrint('On-device model did not answer in time: $e');
+        return null;
+      } catch (e) {
+        debugPrint('On-device model did not answer '
+            '(attempt ${attempt + 1}): $e');
+        if (attempt == 0) {
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+        }
+      }
     }
+    return null;
   }
 
   /// Frees the model and any binding.

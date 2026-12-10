@@ -196,7 +196,12 @@ void main() {
       // Only the first item in a batch pays for the load; if every item did,
       // a wedged engine would stall the whole queue.
       expect(kWarmBudget, lessThan(kColdStartBudget));
-      expect(kWarmBudget.inSeconds, lessThanOrEqualTo(20));
+      // But not so tight that a real answer misses it. Measured on a Pixel 9a
+      // with Qwen 3.5 resident, a screening question comes back in about nine
+      // seconds, so the budget has to leave room above that — a timeout here
+      // is not a late answer, it is no answer.
+      expect(kWarmBudget.inSeconds, greaterThanOrEqualTo(20));
+      expect(kWarmBudget.inSeconds, lessThanOrEqualTo(45));
     });
 
     test('the background waits longest, since nobody is watching', () {
