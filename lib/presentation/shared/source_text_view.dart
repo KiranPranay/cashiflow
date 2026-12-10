@@ -43,18 +43,42 @@ class _SourceTextViewState extends State<SourceTextView> {
   bool _expanded = false;
 
   /// Whether the message is long enough that collapsing it hides anything.
+  bool _overflows = false;
+
+  final GlobalKey _textKey = GlobalKey();
+
+  /// Measures the message against the width it was actually given, after the
+  /// frame that gave it one.
   ///
-  /// Measured rather than guessed from the character count, because a
-  /// notification is often one long line that wraps to six on a phone and four
-  /// on a tablet.
-  bool _overflows(BoxConstraints constraints, TextStyle style) {
+  /// This used to be a [LayoutBuilder], which was simpler and wrong: an
+  /// [AlertDialog] asks its content for an intrinsic height, a LayoutBuilder
+  /// cannot answer that, and the exception came out as a dialog that opened to
+  /// nothing and a frozen screen. Nothing about a widget that only reports a
+  /// notification should constrain where it can be put, so the measurement
+  /// reads the laid-out box instead and costs one extra frame nobody sees.
+  void _measure() {
+    final box = _textKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize || box.size.width <= 0) return;
     final painter = TextPainter(
-      text: TextSpan(text: widget.text, style: style),
+      text: TextSpan(text: widget.text.trim(), style: _styleOf(context)),
       maxLines: _kCollapsedLines,
       textDirection: Directionality.of(context),
-    )..layout(maxWidth: constraints.maxWidth);
-    return painter.didExceedMaxLines;
+    )..layout(maxWidth: box.size.width);
+    final exceeded = painter.didExceedMaxLines;
+    if (exceeded != _overflows && mounted) {
+      setState(() => _overflows = exceeded);
+    }
   }
+
+  TextStyle _styleOf(BuildContext context) => TextStyle(
+        fontSize: widget.dense ? 12 : 13,
+        height: 1.4,
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+        // A monospaced face makes a reference number or a masked account tail
+        // readable digit by digit, which is exactly what gets checked here.
+        fontFamily: 'monospace',
+        fontFamilyFallback: const ['Courier', 'monospace'],
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -62,15 +86,8 @@ class _SourceTextViewState extends State<SourceTextView> {
     final trimmed = widget.text.trim();
     if (trimmed.isEmpty) return const SizedBox.shrink();
 
-    final style = TextStyle(
-      fontSize: widget.dense ? 12 : 13,
-      height: 1.4,
-      color: scheme.onSurfaceVariant,
-      // A monospaced face makes a reference number or a masked account tail
-      // readable digit by digit, which is exactly what gets checked here.
-      fontFamily: 'monospace',
-      fontFamilyFallback: const ['Courier', 'monospace'],
-    );
+    final style = _styleOf(context);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
 
     return Container(
       width: double.infinity,
@@ -116,38 +133,29 @@ class _SourceTextViewState extends State<SourceTextView> {
             ],
           ),
           const SizedBox(height: 8),
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final overflows = _overflows(constraints, style);
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SelectableText(
-                    trimmed,
-                    style: style,
-                    maxLines: _expanded || !overflows ? null : _kCollapsedLines,
-                  ),
-                  if (overflows)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 4),
-                      child: InkWell(
-                        onTap: () => setState(() => _expanded = !_expanded),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 4),
-                          child: Text(
-                            _expanded ? 'Show less' : 'Show the whole message',
-                            style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w700,
-                                color: scheme.primary),
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              );
-            },
+          SelectableText(
+            trimmed,
+            key: _textKey,
+            style: style,
+            maxLines: _expanded || !_overflows ? null : _kCollapsedLines,
           ),
+          if (_overflows)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: InkWell(
+                onTap: () => setState(() => _expanded = !_expanded),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Text(
+                    _expanded ? 'Show less' : 'Show the whole message',
+                    style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.primary),
+                  ),
+                ),
+              ),
+            ),
         ],
       ),
     );

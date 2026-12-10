@@ -248,6 +248,65 @@ class NotificationService {
     return handled;
   }
 
+  /// Goes back over the captures already waiting to be checked and drops the
+  /// ones that would not be kept today, returning them as they were.
+  ///
+  /// An inbox filled by an older version of this screening keeps its adverts
+  /// forever: nothing re-reads a capture once it is stored. This re-runs the
+  /// rules over each one's own notification and, where they cannot settle it,
+  /// asks the model — the same judgement a new capture gets, applied to the
+  /// backlog.
+  ///
+  /// Dropped means cancelled, not deleted: the row counts towards nothing and
+  /// shows nowhere, but it stays in the ledger so a re-post is still
+  /// recognised. The rows are returned so the caller can put them back.
+  ///
+  /// A capture entered by hand is never touched. There is no notification
+  /// behind it to re-read, so there is nothing to re-read it with.
+  Future<List<TransactionModel>> recheckPendingReviews() async {
+    final settings = await _settingsRepo.watchSettings().first;
+    final backend = _backend(settings);
+    final all = await _repo.getAllTransactions();
+
+    final dropped = <TransactionModel>[];
+    for (final tx in all) {
+      if (tx.status != 'needs_review') continue;
+      final raw = tx.rawNotificationText;
+      if (raw == null || raw.trim().isEmpty) continue;
+
+      final local = screenNotification('', raw);
+      if (local.verdict == ScreenVerdict.transaction) continue;
+
+      final kind = worthAsking(
+        verdict: local.verdict,
+        rejectReason: local.rejectReason,
+        hasAmount: (local.amount ?? 0) > 0,
+      )
+          ? await readWithModel(text: raw, backend: backend)
+          : null;
+
+      if (!wouldBeDroppedNow(
+        verdict: local.verdict,
+        rejectReason: local.rejectReason,
+        hasAmount: (local.amount ?? 0) > 0,
+        kind: kind,
+      )) {
+        continue;
+      }
+
+      dropped.add(tx);
+      await _repo.updateTransaction(tx.copyWith(
+        status: 'cancelled',
+        description: 'Dropped on a re-check: not a payment.',
+        screeningNote: kind == null
+            ? 'The rules read this as an advert.'
+            : 'Dropped: Tara Core read this as ${kind.label}.',
+      ));
+    }
+    print('Re-checked the inbox: dropped ${dropped.length}.');
+    return dropped;
+  }
+
   /// The account holder's name, used by the screener to spot payments the user
   /// made to themselves (which are Transfers, not income).
   String _primaryAccountHolder(UserSettingsModel? settings) =>

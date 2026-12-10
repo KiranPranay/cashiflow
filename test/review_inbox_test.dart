@@ -197,6 +197,52 @@ void main() {
       expect(find.text('Show the whole message'), findsOneWidget);
     });
 
+    testWidgets('it works inside a dialog, which measures its own content',
+        (tester) async {
+      // An AlertDialog asks its content for an intrinsic height. Measuring the
+      // message with a LayoutBuilder could not answer that, and the dialog
+      // opened to nothing on a frozen screen. Nothing about showing a
+      // notification should decide where it may be put.
+      // A phone, not the test harness's 800px slate: the message has to be
+      // long enough for the width it is actually read at.
+      tester.view.physicalSize = const Size(400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showDialog(
+                context: context,
+                builder: (_) => const AlertDialog(
+                  title: Text('Review Payment'),
+                  content: SingleChildScrollView(
+                    child: SourceTextView(
+                      text: 'Dear Customer, your Kotak Bank A/c X9198 has '
+                          'been debited for Rs.1,249.00 on 09-12-26 towards '
+                          'AMAZON PAY INDIA. Not you? Call 1800 266 2666 to '
+                          'report it. UPI Ref 632089624161.',
+                    ),
+                  ),
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+
+      expect(tester.takeException(), isNull);
+      expect(find.text('Review Payment'), findsOneWidget);
+      expect(find.text('Show the whole message'), findsOneWidget);
+      await tester.tap(find.text('Show the whole message'));
+      await tester.pumpAndSettle();
+      expect(find.text('Show less'), findsOneWidget);
+    });
+
     testWidgets('a short message offers nothing to expand', (tester) async {
       await pump(tester, 'Rs.50 debited.');
       expect(find.text('Show the whole message'), findsNothing);
@@ -272,6 +318,14 @@ void main() {
         (tester) async {
       await pumpInbox(tester, [_tx(raw: null)]);
       expect(find.textContaining('there is no notification'), findsOneWidget);
+    });
+
+    testWidgets('tapping the card opens it to be finished off', (tester) async {
+      await pumpInbox(tester, [_tx(accountId: kUnknownAccountId)]);
+      await tester.tap(find.text('SWIGGY'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(find.text('Review Payment'), findsOneWidget);
     });
 
     testWidgets('an empty inbox says so', (tester) async {

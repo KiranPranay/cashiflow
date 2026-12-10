@@ -177,6 +177,53 @@ void main() {
     });
   });
 
+  group('going back over an inbox filled by the old screening', () {
+    bool dropped(ScreenVerdict verdict, ScreenKind? kind,
+            {String? reason, bool hasAmount = true}) =>
+        wouldBeDroppedNow(
+            verdict: verdict,
+            rejectReason: reason,
+            hasAmount: hasAmount,
+            kind: kind);
+
+    test('a capture the rules call a payment is never re-judged', () {
+      for (final kind in ScreenKind.values) {
+        expect(dropped(ScreenVerdict.transaction, kind), isFalse,
+            reason: kind.label);
+      }
+    });
+
+    test('an advert the rules could not settle goes', () {
+      expect(dropped(ScreenVerdict.unsure, ScreenKind.promotion), isTrue);
+      expect(dropped(ScreenVerdict.unsure, ScreenKind.completedPayment),
+          isFalse);
+    });
+
+    test('without an answer, an undecided capture is left where it is', () {
+      expect(dropped(ScreenVerdict.unsure, null), isFalse,
+          reason: 'silence is not a verdict, and this one is already visible');
+    });
+
+    test('one the rules reject goes, answer or no answer', () {
+      expect(dropped(ScreenVerdict.rejected, null, reason: softReason), isTrue);
+      expect(dropped(ScreenVerdict.rejected, ScreenKind.promotion,
+              reason: softReason),
+          isTrue);
+      expect(dropped(ScreenVerdict.rejected, ScreenKind.completedPayment,
+              reason: hardReason),
+          isTrue,
+          reason: 'a hard veto cannot be appealed on a re-check either');
+    });
+
+    test('unless the model reads it as a payment, on an appealable veto', () {
+      expect(
+        dropped(ScreenVerdict.rejected, ScreenKind.completedPayment,
+            reason: softReason),
+        isFalse,
+      );
+    });
+  });
+
   group('the question and the answer', () {
     test('the prompt offers exactly the options that can be matched', () {
       final prompt = buildScreeningPrompt('Rs.100 debited.');

@@ -184,10 +184,64 @@ ScreeningDecision decideWithModel({
   return ScreeningDecision.unchanged;
 }
 
-/// Asks the model what [rawTitle] and [rawText] are, and applies its answer.
+/// Whether a capture already waiting to be checked would be thrown away if it
+/// arrived today.
+///
+/// The same judgement as [decideWithModel], asked the other way round, for
+/// going back over an inbox filled by an older version of this screening. The
+/// rules' own rejection stands unless the model reads it as a payment; an
+/// undecided capture is dropped only when the model says outright what else it
+/// is.
+bool wouldBeDroppedNow({
+  required ScreenVerdict verdict,
+  required String? rejectReason,
+  required bool hasAmount,
+  required ScreenKind? kind,
+}) {
+  if (verdict == ScreenVerdict.transaction) return false;
+  final decision = decideWithModel(
+    verdict: verdict,
+    rejectReason: rejectReason,
+    hasAmount: hasAmount,
+    kind: kind,
+  );
+  if (verdict == ScreenVerdict.rejected) {
+    return decision.action != ScreenAction.review;
+  }
+  return decision.action == ScreenAction.drop;
+}
+
+/// What the model reads this notification as, or null when it could not say.
 ///
 /// Never throws and never waits beyond its budget: a slow or missing answer is
 /// no answer, and the rules' own conclusion stands.
+Future<ScreenKind?> readWithModel({
+  required String text,
+  LocalAiBackend? backend,
+  Duration? timeout,
+}) async {
+  if (backend == null) return null;
+  final clean = normalizeNotificationText(text);
+  if (clean.isEmpty) return null;
+  final reply = await LocalAi.generate(
+    backend: backend,
+    prompt: buildScreeningPrompt(clean),
+    // Long enough for the longest option and nothing more. A reasoning model
+    // given room writes its reasoning out instead of answering.
+    maxTokens: 12,
+    timeout: timeout,
+    choices: kScreenChoices,
+  );
+  final kind = matchScreeningReply(reply);
+  debugPrint(
+      'Screening "${clean.length > 60 ? clean.substring(0, 60) : clean}": '
+      'model said ${reply == null ? "nothing" : '"$reply"'} -> '
+      '${kind?.name ?? "no match"}');
+  return kind;
+}
+
+/// Asks the model what [rawTitle] and [rawText] are, and applies its answer
+/// within the bounds set out at the top of this file.
 Future<ScreeningDecision> screenWithModel({
   required String rawTitle,
   required String rawText,
@@ -203,26 +257,15 @@ Future<ScreeningDecision> screenWithModel({
     return ScreeningDecision.unchanged;
   }
 
-  final text = normalizeNotificationText('$rawTitle $rawText');
-  final reply = await LocalAi.generate(
+  final kind = await readWithModel(
+    text: '$rawTitle $rawText',
     backend: backend,
-    prompt: buildScreeningPrompt(text),
-    // Long enough for the longest option and nothing more. A reasoning model
-    // given room writes its reasoning out instead of answering.
-    maxTokens: 12,
     timeout: timeout,
-    choices: kScreenChoices,
   );
-  final kind = matchScreeningReply(reply);
-  final decision = decideWithModel(
+  return decideWithModel(
     verdict: verdict,
     rejectReason: rejectReason,
     hasAmount: hasAmount,
     kind: kind,
   );
-  debugPrint('Screening "${text.length > 60 ? text.substring(0, 60) : text}": '
-      'rules say ${verdict.name}, model said '
-      '${reply == null ? "nothing" : '"$reply"'} -> '
-      '${kind?.name ?? "no match"} -> ${decision.action.name}');
-  return decision;
 }

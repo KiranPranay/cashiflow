@@ -37,12 +37,64 @@ class _InboxScreenState extends ConsumerState<InboxScreen> {
   /// a page of it is built at a time.
   int _shown = kLedgerPageSize;
 
+  /// True while the backlog is being re-read. The model is asked about one
+  /// capture at a time and each answer costs a second or two, so a long inbox
+  /// takes a while and has to say so.
+  bool _rechecking = false;
+
+  /// Re-reads everything waiting to be checked and drops what would not be
+  /// kept today. See [NotificationService.recheckPendingReviews]: the rows are
+  /// cancelled rather than deleted, and come back whole if this was wrong.
+  Future<void> _recheck() async {
+    setState(() => _rechecking = true);
+    final service = ref.read(notificationServiceProvider);
+    final repo = ref.read(transactionRepositoryProvider);
+    try {
+      final dropped = await service.recheckPendingReviews();
+      if (!mounted) return;
+      if (dropped.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Nothing here reads as an advert.')),
+        );
+        return;
+      }
+      showUndoBar(
+        context,
+        message: dropped.length == 1
+            ? 'Dropped 1 advert.'
+            : 'Dropped ${dropped.length} adverts.',
+        onUndo: () async {
+          for (final tx in dropped) {
+            await repo.updateTransaction(tx);
+          }
+        },
+      );
+    } finally {
+      if (mounted) setState(() => _rechecking = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final transactionsAsync = ref.watch(transactionsStreamProvider);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Things to check')),
+      appBar: AppBar(
+        title: const Text('Things to check'),
+        actions: [
+          IconButton(
+            onPressed: _rechecking ? null : _recheck,
+            icon: const Icon(Icons.auto_awesome_outlined),
+            tooltip: 'Re-read these and drop the adverts',
+          ),
+        ],
+        bottom: _rechecking
+            ? const PreferredSize(
+                preferredSize: Size.fromHeight(3),
+                child: LinearProgressIndicator(minHeight: 3),
+              )
+            : null,
+      ),
       body: Column(
         children: [
           Padding(
@@ -109,17 +161,23 @@ class _AllDone extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.check_circle_outline,
-              size: 80, color: Theme.of(context).colorScheme.primary),
+          Icon(
+            Icons.check_circle_outline,
+            size: 80,
+            color: Theme.of(context).colorScheme.primary,
+          ),
           const SizedBox(height: 16),
-          const Text('All done!',
-              style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+          const Text(
+            'All done!',
+            style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
+          ),
           const SizedBox(height: 8),
           const Text('Every payment we found has been checked.'),
           const SizedBox(height: 24),
           FilledButton(
-              onPressed: () => context.pop(),
-              child: const Text('Back to home')),
+            onPressed: () => context.pop(),
+            child: const Text('Back to home'),
+          ),
         ],
       ),
     );
@@ -132,22 +190,32 @@ class _ReviewCard extends ConsumerWidget {
   final TransactionModel tx;
 
   Color _tone(ColorScheme scheme) => switch (tx.type) {
-        'Transfer' => scheme.secondary,
-        'Income' => scheme.primary,
-        _ => scheme.error,
-      };
+    'Transfer' => scheme.secondary,
+    'Income' => scheme.primary,
+    _ => scheme.error,
+  };
 
   IconData get _icon => switch (tx.type) {
-        'Transfer' => Icons.swap_horiz,
-        'Income' => Icons.call_received_rounded,
-        _ => Icons.call_made_rounded,
-      };
+    'Transfer' => Icons.swap_horiz,
+    'Income' => Icons.call_received_rounded,
+    _ => Icons.call_made_rounded,
+  };
 
   String get _direction => switch (tx.type) {
-        'Transfer' => 'Moved between your accounts',
-        'Income' => 'Money in',
-        _ => 'Money out',
-      };
+    'Transfer' => 'Moved between your accounts',
+    'Income' => 'Money in',
+    _ => 'Money out',
+  };
+
+  /// Opens the capture to be finished off by hand.
+  ///
+  /// The whole card does this, not only the button: the card is the thing the
+  /// user is looking at, and tapping what you are reading is what every row in
+  /// this app has always done.
+  void _openEditor(BuildContext context) => showDialog(
+    context: context,
+    builder: (ctx) => TransactionEditorDialog(tx: tx),
+  );
 
   /// Files the capture as it stands. Only offered when nothing is missing —
   /// see [canAcceptAsIs].
@@ -170,10 +238,12 @@ class _ReviewCard extends ConsumerWidget {
   /// which is the whole reason a deleted promo used to come straight back.
   Future<void> _reject(BuildContext context, WidgetRef ref) async {
     final repo = ref.read(transactionRepositoryProvider);
-    await repo.updateTransaction(tx.copyWith(
-      status: 'cancelled',
-      description: 'Marked as not a payment during review.',
-    ));
+    await repo.updateTransaction(
+      tx.copyWith(
+        status: 'cancelled',
+        description: 'Marked as not a payment during review.',
+      ),
+    );
     if (!context.mounted) return;
     showUndoBar(
       context,
@@ -196,120 +266,142 @@ class _ReviewCard extends ConsumerWidget {
         side: BorderSide(color: tone.withValues(alpha: 0.5)),
         borderRadius: BorderRadius.circular(16),
       ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(_icon, color: tone, size: 20),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(tx.title,
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _openEditor(context),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(_icon, color: tone, size: 20),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          tx.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                              fontWeight: FontWeight.w800, fontSize: 15)),
-                      Text(
-                        '$_direction • ${formatDay(tx.timestamp)}, '
-                        '${formatTime(tx.timestamp)}',
-                        style: TextStyle(
-                            fontSize: 12, color: scheme.onSurfaceVariant),
-                      ),
-                    ],
+                            fontWeight: FontWeight.w800,
+                            fontSize: 15,
+                          ),
+                        ),
+                        Text(
+                          '$_direction • ${formatDay(tx.timestamp)}, '
+                          '${formatTime(tx.timestamp)}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(width: 8),
-                Text(formatMoney(tx.amount),
+                  const SizedBox(width: 8),
+                  Text(
+                    formatMoney(tx.amount),
                     style: TextStyle(
-                        fontWeight: FontWeight.w800, fontSize: 15, color: tone)),
-              ],
-            ),
-            const SizedBox(height: 12),
-
-            // The evidence. Shown before the app's own opinion of it, because
-            // this is what the decision is actually made on.
-            if (source != null && source.trim().isNotEmpty)
-              SourceTextView(text: source, dense: true)
-            else
-              Row(
-                children: [
-                  Icon(Icons.edit_note_rounded,
-                      size: 14, color: scheme.onSurfaceVariant),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text('Entered by hand — there is no notification '
-                        'behind this one.',
-                        style: TextStyle(
-                            fontSize: 12, color: scheme.onSurfaceVariant)),
+                      fontWeight: FontWeight.w800,
+                      fontSize: 15,
+                      color: tone,
+                    ),
                   ),
                 ],
               ),
+              const SizedBox(height: 12),
 
-            ScreeningNoteView(note: tx.screeningNote, dense: true),
-
-            if (reasons.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              for (final reason in reasons)
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 6),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Icon(
-                        reason.blocking
-                            ? Icons.error_outline_rounded
-                            : Icons.info_outline_rounded,
-                        size: 14,
-                        color: reason.blocking
-                            ? scheme.error
-                            : scheme.onSurfaceVariant,
+              // The evidence. Shown before the app's own opinion of it, because
+              // this is what the decision is actually made on.
+              if (source != null && source.trim().isNotEmpty)
+                SourceTextView(text: source, dense: true)
+              else
+                Row(
+                  children: [
+                    Icon(
+                      Icons.edit_note_rounded,
+                      size: 14,
+                      color: scheme.onSurfaceVariant,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        'Entered by hand — there is no notification '
+                        'behind this one.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: scheme.onSurfaceVariant,
+                        ),
                       ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(reason.summary,
+                    ),
+                  ],
+                ),
+
+              ScreeningNoteView(note: tx.screeningNote, dense: true),
+
+              if (reasons.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                for (final reason in reasons)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          reason.blocking
+                              ? Icons.error_outline_rounded
+                              : Icons.info_outline_rounded,
+                          size: 14,
+                          color: reason.blocking
+                              ? scheme.error
+                              : scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            reason.summary,
                             style: TextStyle(
-                                fontSize: 12,
-                                color: reason.blocking
-                                    ? scheme.error
-                                    : scheme.onSurfaceVariant)),
-                      ),
-                    ],
+                              fontSize: 12,
+                              color: reason.blocking
+                                  ? scheme.error
+                                  : scheme.onSurfaceVariant,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-            ],
-
-            const SizedBox(height: 4),
-            Row(
-              children: [
-                TextButton.icon(
-                  onPressed: () => _reject(context, ref),
-                  icon: const Icon(Icons.block_rounded, size: 16),
-                  label: const Text('Not a payment'),
-                  style: TextButton.styleFrom(foregroundColor: scheme.error),
-                ),
-                const Spacer(),
-                TextButton(
-                  onPressed: () => showDialog(
-                    context: context,
-                    builder: (ctx) => TransactionEditorDialog(tx: tx),
-                  ),
-                  child: Text(acceptable ? 'Edit' : 'Fill in the rest'),
-                ),
-                if (acceptable) ...[
-                  const SizedBox(width: 4),
-                  FilledButton(
-                    onPressed: () => _accept(context, ref),
-                    child: const Text('Looks right'),
-                  ),
-                ],
               ],
-            ),
-          ],
+
+              const SizedBox(height: 4),
+              Row(
+                children: [
+                  TextButton.icon(
+                    onPressed: () => _reject(context, ref),
+                    icon: const Icon(Icons.block_rounded, size: 16),
+                    label: const Text('Not a payment'),
+                    style: TextButton.styleFrom(foregroundColor: scheme.error),
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => _openEditor(context),
+                    child: Text(acceptable ? 'Edit' : 'Fill in the rest'),
+                  ),
+                  if (acceptable) ...[
+                    const SizedBox(width: 4),
+                    FilledButton(
+                      onPressed: () => _accept(context, ref),
+                      child: const Text('Looks right'),
+                    ),
+                  ],
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );
