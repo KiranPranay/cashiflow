@@ -18,6 +18,9 @@ import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/domain/providers/last_scan_provider.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
 import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
+import 'package:cashi_flow/domain/review_reasons.dart'
+    show kUnknownAccountId, kUnknownCategoryId;
+import 'package:cashi_flow/domain/transfer_pairing.dart';
 import 'package:cashi_flow/domain/repositories/account_repository.dart';
 import 'package:cashi_flow/domain/repositories/category_repository.dart';
 import 'package:cashi_flow/domain/repositories/transaction_repository.dart';
@@ -30,11 +33,6 @@ const _notifChannel = EventChannel('com.weberq.cashiflow/notifications');
 /// receipt) arrive within seconds of each other. Same amount and direction
 /// inside this window counts as one payment.
 const Duration _kCrossSourceWindow = Duration(minutes: 6);
-
-/// One transfer between the user's own accounts is announced twice: the bank
-/// says money left, the wallet or the other bank says money arrived. The two
-/// land seconds apart and describe the same movement.
-const Duration _kTransferPairWindow = Duration(minutes: 10);
 
 /// How far back to look for an identical re-post of the same notification.
 const Duration _kFingerprintWindow = Duration(hours: 48);
@@ -322,19 +320,24 @@ class NotificationService {
     // Before recording this as its own transaction, see whether it is the other
     // half of one already captured — money leaving one of the user's accounts
     // and arriving in another is one transfer, not two payments.
-    if (account != null &&
-        (type == 'Income' || type == 'Expense') &&
-        await _pairWithOppositeLeg(
-          amount: amount,
-          type: type,
-          accountId: account.id,
-          timestamp: timestamp,
-          reference: reference,
-        )) {
+    //
+    // Attempted even when the account could not be read. An unplaced leg joined
+    // to a placed one is a single row to correct, where before it was two rows
+    // that showed the same money as both spent and earned.
+    final resolvedAccount = account ?? await _getOrCreateUnknownAccount();
+    if (await _pairWithOppositeLeg(
+      leg: TransferLeg(
+        amount: amount,
+        type: type,
+        accountId: resolvedAccount.id,
+        timestamp: timestamp,
+        reference: reference,
+      ),
+      source: '$rawTitle : $rawText',
+    )) {
       return true;
     }
 
-    final resolvedAccount = account ?? await _getOrCreateUnknownAccount();
     final resolvedCategory = category ?? await _getOrCreateUnknownCategory();
 
     // A capture only skips the review inbox when everything about it is known
@@ -383,64 +386,58 @@ class NotificationService {
   /// Joins this capture to the opposite half of the same transfer, if it is
   /// already recorded, and returns true when it did.
   ///
-  /// A transfer between two accounts the user owns arrives as two separate
-  /// notifications with opposite directions — Axis says Rs.100 left, Amazon Pay
-  /// says Rs.100 arrived. The cross-source dedupe cannot catch that pair: it
-  /// looks for the *same* direction, because it exists for one payment reported
-  /// twice by two apps. So both halves used to land as unrelated rows, each
-  /// asking to be reviewed, and the money looked like it had been both spent
-  /// and earned.
-  ///
-  /// Matching on amount and opposite direction inside a short window is enough:
-  /// two genuinely unrelated payments of exactly the same amount, in opposite
-  /// directions, on two different accounts the user owns, minutes apart, is not
-  /// a realistic coincidence — and the result still goes to the review inbox.
+  /// Which captures belong together is decided by [findTransferPair], where the
+  /// reasoning is set out and tested. All this does is write the result: one
+  /// transfer row carrying both notifications, in place of the leg that was
+  /// already there.
   Future<bool> _pairWithOppositeLeg({
-    required double amount,
-    required String type,
-    required String accountId,
-    required DateTime timestamp,
-    required String? reference,
+    required TransferLeg leg,
+    required String source,
   }) async {
-    final wanted = type == 'Expense' ? 'Income' : 'Expense';
-    final all = await _repo.getAllTransactions();
+    final pair = findTransferPair(
+      leg: leg,
+      ledger: await _repo.getAllTransactions(),
+    );
+    if (pair == null) return false;
 
-    for (final other in all) {
-      if (other.type != wanted) continue;
-      if ((other.amount - amount).abs() > 0.01) continue;
-      if (other.accountId == accountId) continue;
-      // Only pair captures still in the ledger as plain one-sided rows; a
-      // transfer the user has already built by hand must not be touched.
-      if (other.destinationAccountId != null) continue;
-      if (other.accountId == 'unknown_bank') continue;
-      if (timestamp.difference(other.timestamp).abs() > _kTransferPairWindow) continue;
+    final other = pair.other;
+    final from = leg.type == 'Expense' ? leg.accountId : other.accountId;
+    final to = leg.type == 'Expense' ? other.accountId : leg.accountId;
 
-      final from = type == 'Expense' ? accountId : other.accountId;
-      final to = type == 'Expense' ? other.accountId : accountId;
+    // Built rather than copyWith'd: copyWith reads null as "keep what is
+    // there", so it cannot clear the category, and a transfer between your
+    // own accounts is not spending and must not keep one.
+    await _repo.updateTransaction(TransactionModel(
+      id: other.id,
+      amount: other.amount,
+      timestamp: other.timestamp,
+      title: 'Moved between your accounts',
+      type: 'Transfer',
+      accountId: from,
+      destinationAccountId: to,
+      categoryId: null,
+      referenceNumber: _firstNonEmpty(other.referenceNumber, leg.reference),
+      description: pair.evidence == PairEvidence.sharedReference
+          ? 'Matched from two notifications sharing one reference number: '
+              'money left one account and arrived in the other.'
+          : 'Matched from two notifications: the same amount left one account '
+              'and arrived in another, minutes apart.',
+      // Both notifications are kept, so the review inbox can show the evidence
+      // for each side of the movement rather than only the half it replaced.
+      rawNotificationText:
+          mergedSourceText(other.rawNotificationText, source),
+      status: pair.canFileWithoutChecking ? 'success' : 'needs_review',
+      isSelfTransfer: true,
+    ));
+    print('Paired ${leg.amount.toStringAsFixed(2)} into one transfer '
+        '(${pair.evidence.name}).');
+    return true;
+  }
 
-      // Built rather than copyWith'd: copyWith reads null as "keep what is
-      // there", so it cannot clear the category, and a transfer between your
-      // own accounts is not spending and must not keep one.
-      await _repo.updateTransaction(TransactionModel(
-        id: other.id,
-        amount: other.amount,
-        timestamp: other.timestamp,
-        title: 'Moved between your accounts',
-        type: 'Transfer',
-        accountId: from,
-        destinationAccountId: to,
-        categoryId: null,
-        referenceNumber: other.referenceNumber ?? reference,
-        description: 'Matched from two notifications: money left one account '
-            'and arrived in the other.',
-        status: 'needs_review',
-        rawNotificationText: other.rawNotificationText,
-        isSelfTransfer: true,
-      ));
-      print('Paired ${amount.toStringAsFixed(2)} into one transfer.');
-      return true;
-    }
-    return false;
+  static String? _firstNonEmpty(String? a, String? b) {
+    if (a != null && a.trim().isNotEmpty) return a;
+    if (b != null && b.trim().isNotEmpty) return b;
+    return null;
   }
 
   /// True when this payment is already in the ledger.
@@ -457,7 +454,8 @@ class NotificationService {
   }) async {
     if (reference != null && reference.isNotEmpty) {
       final existing = await _repo.findByReferenceNumber(reference);
-      if (existing != null) {
+      if (existing != null &&
+          referenceMeansDuplicate(existing: existing, type: type)) {
         print('Duplicate: reference $reference already recorded.');
         return true;
       }
@@ -502,12 +500,12 @@ class NotificationService {
   Future<AccountModel> _getOrCreateUnknownAccount() async {
     final accounts = await _accountRepo.watchAccounts().first;
     for (final a in accounts) {
-      if (a.id == 'unknown_bank' || a.name == 'Unknown Bank') return a;
+      if (a.id == kUnknownAccountId || a.name == 'Unknown Bank') return a;
     }
     // openingBalance stays 0: this is a parking place for captures whose
     // account could not be worked out, not somewhere the user holds money.
     final unknown = AccountModel(
-      id: 'unknown_bank',
+      id: kUnknownAccountId,
       name: 'Unknown Bank',
       balance: 0,
       type: 'Bank',
@@ -520,10 +518,10 @@ class NotificationService {
   Future<CategoryModel> _getOrCreateUnknownCategory() async {
     final categories = await _categoryRepo.watchCategories().first;
     for (final c in categories) {
-      if (c.id == 'unknown_category' || c.name == 'Unknown Category') return c;
+      if (c.id == kUnknownCategoryId || c.name == 'Unknown Category') return c;
     }
     final unknown = CategoryModel(
-      id: 'unknown_category',
+      id: kUnknownCategoryId,
       name: 'Unknown Category',
       type: 'Expense',
       iconName: 'help_outline',
