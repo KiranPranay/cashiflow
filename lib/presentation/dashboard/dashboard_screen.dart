@@ -7,6 +7,9 @@ import 'package:cashi_flow/presentation/shared/confirm_delete.dart';
 import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
+import 'package:cashi_flow/domain/models/loan_model.dart';
+import 'package:cashi_flow/domain/liabilities.dart';
+import 'package:cashi_flow/domain/providers/loan_providers.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
@@ -31,6 +34,10 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final accountsAsync = ref.watch(accountsStreamProvider);
     final transactionsAsync = ref.watch(transactionsStreamProvider);
     final settingsAsync = ref.watch(userSettingsStreamProvider);
+    // Loans belong on the same line as the cards: they are the same money
+    // owed to someone else, and keeping them apart is how a person knows both
+    // figures and never the total.
+    final loans = ref.watch(loansStreamProvider).value ?? const <LoanModel>[];
 
     return Scaffold(
       extendBody: true, // required for notched FAB transparent overlay
@@ -72,7 +79,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
             SliverToBoxAdapter(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 8.0),
-                child: _buildHeaderDash(accountsAsync, transactionsAsync, settingsAsync),
+                child: _buildHeaderDash(
+                    accountsAsync, transactionsAsync, settingsAsync, loans),
               ),
             ),
             
@@ -107,6 +115,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     AsyncValue<List<AccountModel>> accountsAsync, 
     AsyncValue<List<TransactionModel>> transactionsAsync,
     AsyncValue<UserSettingsModel?> settingsAsync,
+    List<LoanModel> loans,
   ) {
     return accountsAsync.when(
       data: (accounts) {
@@ -120,7 +129,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         // cash the user holds, so it is excluded here and what is owed on the
         // cards is reported on its own line.
         final netWorth = totalBalance(accounts, txs);
-        final owed = totalOwed(accounts, txs);
+        // Everything owed, cards and loans alike.
+        final owed = totalOutstanding(liabilitiesFrom(
+          accounts: accounts,
+          transactions: txs,
+          loans: loans,
+          asOf: DateTime.now(),
+        ));
         final waiting = awaitingReviewTotal(txs, accounts: accounts);
 
         // Self transfers, card rotations and reconciliation entries move
@@ -181,12 +196,25 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                     )),
                   if (owed.abs() >= 0.01) ...[
                     const SizedBox(height: 8),
-                    Text(
-                      '${formatMoney(owed)} owed on cards',
-                      style: const TextStyle(
-                        color: Colors.white70,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
+                    // Tappable: what is owed is a figure people want to open,
+                    // not only read, and the loans sit behind the same door.
+                    GestureDetector(
+                      onTap: () => context.push('/liabilities'),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '${formatMoney(owed)} owed',
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          const Icon(Icons.chevron_right,
+                              size: 16, color: Colors.white70),
+                        ],
                       ),
                     ),
                   ],

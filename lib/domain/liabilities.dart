@@ -1,0 +1,194 @@
+/// Everything the user owes, in one list.
+///
+/// A credit card and a loan are the same thing from the user's side — somebody
+/// else's money, with a cost attached — and splitting them across two screens
+/// is how a person ends up knowing both figures and never the total. So they
+/// are brought together here, and the differences between them are kept as
+/// fields that may be null rather than as two separate shapes.
+///
+/// Nothing is stored. A card's debt is already derived from the ledger, a
+/// loan's from its terms, and this derives the view from both.
+library;
+
+import 'package:cashi_flow/domain/balance.dart';
+import 'package:cashi_flow/domain/models/account_model.dart';
+import 'package:cashi_flow/domain/models/loan_model.dart';
+import 'package:cashi_flow/domain/models/transaction_model.dart';
+
+enum LiabilityKind { creditCard, loan }
+
+/// One debt, as it reads on screen.
+class Liability {
+  const Liability({
+    required this.id,
+    required this.name,
+    required this.kind,
+    required this.outstanding,
+    this.subtitle = '',
+    this.monthlyPayment,
+    this.annualRate,
+    this.remainingMonths,
+    this.remainingLabel,
+    this.creditLimit,
+    this.utilisation,
+    this.nextDue,
+    this.settles = true,
+    this.paidShare,
+  });
+
+  final String id;
+  final String name;
+  final LiabilityKind kind;
+
+  /// What is owed right now.
+  final double outstanding;
+
+  /// Who it is owed to, or what kind of card it is.
+  final String subtitle;
+
+  /// What leaves the account each month. Null for a card: what the user pays
+  /// is their own choice, and quoting the minimum due as a commitment would
+  /// flatter the figure.
+  final double? monthlyPayment;
+
+  /// The yearly rate, when it is known. A card's rate is not recorded, and
+  /// guessing at it would be worse than leaving it blank.
+  final double? annualRate;
+
+  final int? remainingMonths;
+  final String? remainingLabel;
+
+  final double? creditLimit;
+
+  /// Share of the limit in use, 0..1.
+  final double? utilisation;
+
+  final DateTime? nextDue;
+
+  /// False when a loan's instalment does not cover its interest.
+  final bool settles;
+
+  /// How much of the original borrowing has been paid off, 0..1. Null for a
+  /// card, which has no beginning to measure from.
+  final double? paidShare;
+}
+
+/// Every card with a limit recorded, as a debt.
+///
+/// A card with no limit is left out rather than counted as zero: without a
+/// limit the debt is genuinely unknown, and a total that quietly treats it as
+/// nothing is worse than a total that says it is missing one.
+List<Liability> cardLiabilities(
+  Iterable<AccountModel> accounts,
+  Iterable<TransactionModel> transactions,
+) {
+  final out = <Liability>[];
+  for (final account in accounts) {
+    final owed = owedOn(account, transactions);
+    if (owed == null) continue;
+    out.add(Liability(
+      id: account.id,
+      name: account.name,
+      kind: LiabilityKind.creditCard,
+      // A card paid ahead of itself shows nothing owed rather than a negative
+      // debt; the credit sitting on it is not money the user is liable for.
+      outstanding: owed < 0 ? 0 : owed,
+      subtitle: 'Credit card',
+      creditLimit: account.creditLimit,
+      utilisation: creditUtilisationOf(account, transactions),
+    ));
+  }
+  return out;
+}
+
+/// Every loan still running, as a debt.
+List<Liability> loanLiabilities(Iterable<LoanModel> loans, DateTime asOf) {
+  final out = <Liability>[];
+  for (final loan in loans) {
+    if (loan.closed) continue;
+    final standing = loan.standing(asOf);
+    if (standing.isSettled) continue;
+    final borrowed = loan.terms.openingBalance;
+    out.add(Liability(
+      id: loan.id,
+      name: loan.name,
+      kind: LiabilityKind.loan,
+      outstanding: standing.outstanding,
+      subtitle: loan.lender.trim().isEmpty ? 'Loan' : loan.lender.trim(),
+      monthlyPayment: standing.instalment,
+      annualRate: loan.annualInterestRate,
+      remainingMonths: standing.remainingInstalments,
+      remainingLabel: standing.remainingTenureLabel,
+      nextDue: standing.nextDue,
+      settles: standing.settles,
+      paidShare: borrowed <= 0
+          ? null
+          : ((borrowed - standing.outstanding) / borrowed).clamp(0.0, 1.0),
+    ));
+  }
+  return out;
+}
+
+/// Everything owed, dearest first.
+///
+/// Ordered by what is owed rather than by kind, because the question the list
+/// answers is "what do I owe", and the biggest answer belongs at the top
+/// whether it is a card or a mortgage.
+List<Liability> liabilitiesFrom({
+  required Iterable<AccountModel> accounts,
+  required Iterable<TransactionModel> transactions,
+  required Iterable<LoanModel> loans,
+  required DateTime asOf,
+}) {
+  final all = [
+    ...cardLiabilities(accounts, transactions),
+    ...loanLiabilities(loans, asOf),
+  ]..sort((a, b) => b.outstanding.compareTo(a.outstanding));
+  return all;
+}
+
+/// The total owed across everything in [liabilities].
+double totalOutstanding(Iterable<Liability> liabilities) =>
+    liabilities.fold<double>(0, (sum, l) => sum + l.outstanding);
+
+/// What is committed every month before anything is decided: the instalments
+/// that will leave the account whatever else happens.
+///
+/// Cards are not in this. What goes onto a card next month is a choice; an EMI
+/// is not.
+double monthlyCommitment(Iterable<Liability> liabilities) =>
+    liabilities.fold<double>(0, (sum, l) => sum + (l.monthlyPayment ?? 0));
+
+/// The next instalment due across every loan, or null when none is.
+Liability? nextDueAmong(Iterable<Liability> liabilities) {
+  Liability? soonest;
+  for (final l in liabilities) {
+    final due = l.nextDue;
+    if (due == null) continue;
+    if (soonest == null || due.isBefore(soonest.nextDue!)) soonest = l;
+  }
+  return soonest;
+}
+
+/// What the user owns less what they owe.
+///
+/// The figure that is actually theirs. Worth stating plainly: the app has
+/// always been able to show a healthy balance while a car loan quietly ate the
+/// whole of it.
+double netWorthOf({
+  required Iterable<AccountModel> accounts,
+  required Iterable<TransactionModel> transactions,
+  required Iterable<LoanModel> loans,
+  required DateTime asOf,
+}) {
+  final owned = accounts
+      .where((a) => !isCreditAccount(a))
+      .fold<double>(0, (sum, a) => sum + currentBalanceOf(a, transactions));
+  final owed = totalOutstanding(liabilitiesFrom(
+    accounts: accounts,
+    transactions: transactions,
+    loans: loans,
+    asOf: asOf,
+  ));
+  return owned - owed;
+}

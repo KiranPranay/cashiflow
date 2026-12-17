@@ -7,6 +7,7 @@ import 'package:cashi_flow/domain/models/transaction_model.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
+import 'package:cashi_flow/domain/models/loan_model.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:cashi_flow/data/services/background_screening.dart';
 import 'package:cashi_flow/data/services/local_ai.dart';
@@ -41,6 +42,7 @@ void main() async {
   Hive.registerAdapter(AccountModelAdapter());
   Hive.registerAdapter(CategoryModelAdapter());
   Hive.registerAdapter(UserSettingsModelAdapter());
+  Hive.registerAdapter(LoanModelAdapter());
   
   // Bulletproof Hive bootloader
   final boxes = [
@@ -48,6 +50,7 @@ void main() async {
     ('accounts', () => Hive.openBox<AccountModel>('accounts')),
     ('categories', () => Hive.openBox<CategoryModel>('categories')),
     ('user_settings', () => Hive.openBox<UserSettingsModel>('user_settings')),
+    ('loans', () => Hive.openBox<LoanModel>('loans')),
   ];
 
   for (final box in boxes) {
