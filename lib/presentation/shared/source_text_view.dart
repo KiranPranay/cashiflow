@@ -39,11 +39,21 @@ class SourceTextView extends StatefulWidget {
   State<SourceTextView> createState() => _SourceTextViewState();
 }
 
+/// What has already been measured, so a card scrolled back into view knows
+/// straight away whether its message needs a "show more" and does not grow by
+/// a line after its first frame. Keyed by the message itself: the same text in
+/// the same list is always measured against the same width.
+///
+/// Bounded, because the inbox can hold a long backlog and this would otherwise
+/// keep every notification the app has ever drawn.
+final Map<String, bool> _overflowSeen = {};
+const int _kOverflowSeenLimit = 400;
+
 class _SourceTextViewState extends State<SourceTextView> {
   bool _expanded = false;
 
   /// Whether the message is long enough that collapsing it hides anything.
-  bool _overflows = false;
+  late bool _overflows = _overflowSeen[widget.text.trim()] ?? false;
 
   final GlobalKey _textKey = GlobalKey();
 
@@ -65,6 +75,8 @@ class _SourceTextViewState extends State<SourceTextView> {
       textDirection: Directionality.of(context),
     )..layout(maxWidth: box.size.width);
     final exceeded = painter.didExceedMaxLines;
+    if (_overflowSeen.length >= _kOverflowSeenLimit) _overflowSeen.clear();
+    _overflowSeen[widget.text.trim()] = exceeded;
     if (exceeded != _overflows && mounted) {
       setState(() => _overflows = exceeded);
     }
@@ -133,11 +145,16 @@ class _SourceTextViewState extends State<SourceTextView> {
             ],
           ),
           const SizedBox(height: 8),
+          // Capped whenever it is not expanded, rather than only once the
+          // measurement has come back. The measurement costs a frame, and a
+          // card that draws its whole message in that frame and shrinks in the
+          // next one moves everything below it — which in a list is felt as
+          // the page shoving back down as you scroll up through it.
           SelectableText(
             trimmed,
             key: _textKey,
             style: style,
-            maxLines: _expanded || !_overflows ? null : _kCollapsedLines,
+            maxLines: _expanded ? null : _kCollapsedLines,
           ),
           if (_overflows)
             Padding(

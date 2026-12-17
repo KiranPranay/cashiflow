@@ -243,6 +243,34 @@ void main() {
       expect(find.text('Show less'), findsOneWidget);
     });
 
+    testWidgets('a long message is the same height on its first frame as on '
+        'its second', (tester) async {
+      // Otherwise a list of these fights the user: each card draws its whole
+      // message, then shrinks a frame later, and everything below it moves.
+      // Scrolling up through the inbox shoved the page back down each time a
+      // card came into view.
+      tester.view.physicalSize = const Size(400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      const long = 'Dear Customer, your Kotak Bank A/c X9198 has been debited '
+          'for Rs.1,249.00 on 09-12-26 towards AMAZON PAY INDIA. Not you? '
+          'Call 1800 266 2666 to report it. UPI Ref 632089624161.';
+
+      await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(child: SourceTextView(text: long)),
+        ),
+      ));
+      final first = tester.getSize(find.byType(SelectableText)).height;
+      await tester.pumpAndSettle();
+      final settled = tester.getSize(find.byType(SelectableText)).height;
+
+      expect(settled, first);
+      expect(find.text('Show the whole message'), findsOneWidget,
+          reason: 'it does overflow — this is not a short message passing');
+    });
+
     testWidgets('a short message offers nothing to expand', (tester) async {
       await pump(tester, 'Rs.50 debited.');
       expect(find.text('Show the whole message'), findsNothing);
