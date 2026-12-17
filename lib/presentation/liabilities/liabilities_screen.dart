@@ -44,6 +44,10 @@ class LiabilitiesScreen extends ConsumerWidget {
           context: context,
           builder: (_) => const LoanEditorDialog(),
         ),
+        // The app's theme makes every button a circle, for the notch in the
+        // bottom bar. An extended one has to say otherwise or its label spills
+        // out of its own background.
+        shape: const StadiumBorder(),
         icon: const Icon(Icons.add),
         label: const Text('Add a loan'),
       ),
@@ -204,6 +208,12 @@ class _LiabilityCard extends StatelessWidget {
     return Card(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       clipBehavior: Clip.antiAlias,
+      // An outline, because on a dark theme a card of the same colour as the
+      // page behind it is not a card, it is a list of floating numbers.
+      shape: RoundedRectangleBorder(
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+        borderRadius: BorderRadius.circular(16),
+      ),
       child: InkWell(
         onTap: onTap,
         child: Padding(

@@ -8,6 +8,12 @@
 /// The one exception is a loan that was already running before the app knew
 /// about it: there the user copies the outstanding balance off a statement,
 /// says when it was true, and the schedule carries on from there.
+///
+/// A whole page rather than a dialog in the middle of one. There are eight
+/// things to fill in and a summary of what they come to, and on a phone a
+/// dialog with the keyboard up showed four fields and none of the summary —
+/// which is the one part worth seeing while the numbers are still being
+/// typed.
 library;
 
 import 'package:flutter/material.dart';
@@ -179,12 +185,38 @@ class _LoanEditorDialogState extends ConsumerState<LoanEditorDialog> {
     final accounts = ref.watch(accountsStreamProvider).value ?? const [];
     final scheme = Theme.of(context).colorScheme;
 
-    return AlertDialog(
-      title: Text(_isNew ? 'Add a loan' : 'Loan'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Dialog.fullscreen(
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(_isNew ? 'Add a loan' : 'Loan'),
+          leading: IconButton(
+            icon: const Icon(Icons.close),
+            tooltip: 'Cancel',
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          actions: [
+            if (!_isNew)
+              IconButton(
+                icon: const Icon(Icons.delete_outline),
+                tooltip: 'Remove',
+                color: scheme.error,
+                onPressed: _delete,
+              ),
+          ],
+        ),
+        // Always on screen, so the answer to "can I save this yet?" never
+        // depends on how far down the form has been scrolled.
+        bottomNavigationBar: SafeArea(
+          minimum: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          child: FilledButton(
+            onPressed: _canSave ? _save : null,
+            style: FilledButton.styleFrom(
+                minimumSize: const Size.fromHeight(48)),
+            child: const Text('Save'),
+          ),
+        ),
+        body: ListView(
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
           children: [
             _field(_name, 'What is it?', hint: 'Car loan'),
             _field(_lender, 'Who is it with?', hint: 'Kotak'),
@@ -248,27 +280,11 @@ class _LoanEditorDialogState extends ConsumerState<LoanEditorDialog> {
                 subtitle: const Text('Keeps it on record, off the total.'),
               ),
             ],
-            const SizedBox(height: 8),
+            const SizedBox(height: 16),
             _Preview(terms: _terms, enabled: _canSave),
           ],
         ),
       ),
-      actions: [
-        if (!_isNew)
-          TextButton(
-            onPressed: _delete,
-            style: TextButton.styleFrom(foregroundColor: scheme.error),
-            child: const Text('Remove'),
-          ),
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: _canSave ? _save : null,
-          child: const Text('Save'),
-        ),
-      ],
     );
   }
 
