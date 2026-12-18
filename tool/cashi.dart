@@ -21,8 +21,12 @@
 ///   dart run tool/cashi.dart apply changes.json   edit the local copy
 ///   dart run tool/cashi.dart push                 copy the boxes back
 ///
-/// pull always keeps a timestamped backup, and push stops the app first, so
-/// the app cannot overwrite what was just written from under it.
+/// Both halves stop the app first. That is not politeness: the app holds the
+/// boxes open, and a box written underneath it is a box its next save throws
+/// away — and in the other direction, a payment captured between the pull and
+/// the push would be overwritten by the older copy going back. push also
+/// refuses outright if the phone's boxes moved since the pull, so that race
+/// cannot be lost quietly. pull always keeps a timestamped backup.
 library;
 
 import 'dart:convert';
@@ -62,14 +66,14 @@ Future<void> main(List<String> args) async {
   try {
     switch (args.first) {
       case 'pull':
-        await _pull();
+        await _pull(keepRunning: args.contains('--keep-running'));
       case 'show':
         await _show(args.length > 1 ? args[1] : 'loans');
       case 'apply':
         if (args.length < 2) _fail('apply needs a JSON file.');
         await _apply(args[1]);
       case 'push':
-        await _push();
+        await _push(force: args.contains('--force'));
       case 'help':
       case '--help':
       case '-h':
@@ -88,10 +92,14 @@ void _usage() {
   stdout.writeln('''
 Cashi Flow, from the terminal.
 
-  pull                    copy the phone's boxes into .devicedata/ (+ a backup)
+  pull                    stop the app, copy its boxes into .devicedata/
+      --keep-running      leave the app up; for a read-only look, never
+                          before a push
   show <box>              print a box as JSON; default "loans"
   apply <file.json>       upsert loans and patch accounts in the local copy
   push                    stop the app, copy the boxes back, leave it stopped
+      --force             push even though the phone changed since the pull,
+                          throwing away whatever it recorded in between
 
 Boxes: ${_boxes.join(', ')}
 
@@ -114,8 +122,17 @@ should never be the thing that quietly resets an opening balance.''');
 
 // ---------------------------------------------------------------- the phone
 
-Future<void> _pull() async {
+Future<void> _pull({bool keepRunning = false}) async {
   _requireDevice();
+  // Stopped, so the boxes are flushed and still when they are read, and so
+  // nothing the app records afterwards is lost when the copy goes back.
+  if (keepRunning) {
+    stdout.writeln('- app left running: this copy is for looking at, not for '
+        'pushing back');
+  } else {
+    await _run('adb', ['shell', 'am', 'force-stop', _package]);
+    stdout.writeln('- app stopped');
+  }
   await _work.create(recursive: true);
   final stamp = DateTime.now()
       .toIso8601String()
@@ -135,11 +152,15 @@ Future<void> _pull() async {
     await File('${backup.path}/$box.hive').writeAsBytes(bytes);
     stdout.writeln('v $box.hive  ${bytes.length} bytes');
   }
+  // Which backup this working copy came from, so push can tell whether the
+  // phone has moved on since.
+  await File('${_work.path}/pulled-from.txt').writeAsString(backup.path);
+
   stdout.writeln('\nWorking copy: ${_work.path}');
   stdout.writeln('Backup:       ${backup.path}');
 }
 
-Future<void> _push() async {
+Future<void> _push({bool force = false}) async {
   _requireDevice();
   if (!_work.existsSync()) _fail('Nothing to push. Run pull first.');
 
@@ -147,6 +168,8 @@ Future<void> _push() async {
   // underneath a running app and the next thing it saves wins.
   await _run('adb', ['shell', 'am', 'force-stop', _package]);
   stdout.writeln('- app stopped');
+
+  if (!force) await _refuseIfPhoneMovedOn();
 
   for (final box in _boxes) {
     final file = File('${_work.path}/$box.hive');
@@ -159,6 +182,41 @@ Future<void> _push() async {
     stdout.writeln('v $box.hive  ${file.lengthSync()} bytes');
   }
   stdout.writeln('\nPushed. The app is stopped — start it to see the change.');
+}
+
+/// Stop if the phone's boxes are not the ones that were pulled.
+///
+/// Between a pull and a push the app may have caught a payment, and pushing
+/// the older copy back would erase it without a word. The transaction box is
+/// the one this really guards: it is the one that grows on its own.
+Future<void> _refuseIfPhoneMovedOn() async {
+  final marker = File('${_work.path}/pulled-from.txt');
+  if (!marker.existsSync()) {
+    _fail('I cannot tell which pull this working copy came from. '
+        'Pull again, re-apply, then push.');
+  }
+  final backup = Directory((await marker.readAsString()).trim());
+  if (!backup.existsSync()) {
+    _fail('The backup from that pull is gone: ${backup.path}. '
+        'Pull again, re-apply, then push.');
+  }
+
+  final moved = <String>[];
+  for (final box in _boxes) {
+    final asPulled = File('${backup.path}/$box.hive');
+    if (!asPulled.existsSync()) continue;
+    final now = await _runBytes(
+        'adb', ['exec-out', 'run-as', _package, 'cat', '$_appDir/$box.hive']);
+    final then = await asPulled.readAsBytes();
+    if (now.length != then.length ||
+        !List.generate(now.length, (i) => now[i] == then[i]).every((x) => x)) {
+      moved.add(box);
+    }
+  }
+  if (moved.isEmpty) return;
+  _fail('The phone has changed since the pull: ${moved.join(', ')}.\n'
+      'Pushing now would throw that away. Pull again, re-apply your changes, '
+      'then push — or pass --force if you meant to overwrite it.');
 }
 
 void _requireDevice() {
