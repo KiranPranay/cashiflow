@@ -108,7 +108,13 @@ List<Liability> loanLiabilities(Iterable<LoanModel> loans, DateTime asOf) {
     if (loan.closed) continue;
     final standing = loan.standing(asOf);
     if (standing.isSettled) continue;
-    final borrowed = loan.terms.openingBalance;
+    // Progress is measured against what was originally borrowed. A loan
+    // entered part way through its life carries the balance it had on the day
+    // it was typed in, and measuring against that would report a loan with
+    // ten of twelve instalments behind it as nothing paid off at all.
+    final borrowed = loan.principal > standing.outstanding
+        ? loan.principal
+        : loan.terms.openingBalance;
     out.add(Liability(
       id: loan.id,
       name: loan.name,

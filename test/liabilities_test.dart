@@ -106,6 +106,33 @@ void main() {
       expect(later.paidShare, greaterThan(early.paidShare!));
     });
 
+    test('a loan entered part way through counts what is already paid', () {
+      // A real repayment schedule: 40,000 at 22.98% over 12 instalments of
+      // 3,758, first due 2 Mar 2026, with 7,305 left after the 2 Dec one. The
+      // lender's own rounding in the first month puts its balance about 60
+      // rupees below the formula's, which is why the balance can be stated
+      // outright rather than always derived.
+      final midLife = LoanModel(
+        id: 'personal',
+        name: 'Personal loan',
+        lender: 'Kotak',
+        principal: 40000,
+        annualInterestRate: 22.98,
+        emiAmount: 3758,
+        tenureMonths: 12,
+        startDate: DateTime(2026, 3, 2),
+        outstandingOverride: 7305,
+        outstandingAsOf: DateTime(2026, 12, 2),
+      );
+      final line = loanLiabilities([midLife], DateTime(2026, 12, 18)).single;
+      expect(line.outstanding, 7305);
+      expect(line.remainingMonths, 2, reason: '2 Jan and 2 Feb are left');
+      expect(line.nextDue, DateTime(2027, 1, 2));
+      // Ten of the twelve instalments are behind it. Measured against the
+      // balance it was entered with, this would read as nothing paid off.
+      expect(line.paidShare, closeTo(0.817, 0.001));
+    });
+
     test('a settled or closed loan is not a debt', () {
       expect(loanLiabilities([loan(closed: true)], asOf), isEmpty);
       expect(loanLiabilities([loan()], DateTime(2032, 1, 1)), isEmpty);
