@@ -129,7 +129,7 @@ class _Summary extends StatelessWidget {
           if (soonest?.nextDue != null)
             _Line(
               icon: Icons.schedule_rounded,
-              text: '${soonest!.name} next, on '
+              text: '${soonest!.sentenceName} next, on '
                   '${formatDay(soonest!.nextDue!)}',
             ),
         ],

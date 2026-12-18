@@ -187,6 +187,44 @@ void main() {
     });
   });
 
+  group('naming a debt on its own', () {
+    test('a loan is named with its lender', () {
+      // Two personal loans from two banks are both "Personal loan". On a line
+      // that names only one of them, that is no name at all.
+      final kotak = loanLiabilities([loan(name: 'Personal loan')], asOf).single;
+      expect(kotak.sentenceName, 'Personal loan (Kotak)');
+    });
+
+    test('two loans of the same name are told apart', () {
+      final both = loanLiabilities([
+        loan(id: 'a', name: 'Personal loan', lender: 'Kotak'),
+        loan(id: 'b', name: 'Personal loan', lender: 'Axis Bank'),
+      ], asOf);
+      expect(both.map((l) => l.sentenceName),
+          ['Personal loan (Kotak)', 'Personal loan (Axis Bank)']);
+    });
+
+    test('a loan with no lender is named plainly', () {
+      final line =
+          loanLiabilities([loan(name: 'Personal loan', lender: '')], asOf)
+              .single;
+      expect(line.sentenceName, 'Personal loan');
+    });
+
+    test('a loan named after its lender is not said twice', () {
+      final line =
+          loanLiabilities([loan(name: 'Kotak', lender: 'Kotak')], asOf).single;
+      expect(line.sentenceName, 'Kotak');
+    });
+
+    test('a card is named plainly, not "(Credit card)"', () {
+      final line = cardLiabilities([card('Axis')], const <TransactionModel>[])
+          .single;
+      expect(line.subtitle, 'Credit card');
+      expect(line.sentenceName, 'Axis');
+    });
+  });
+
   group('everything owed, together', () {
     final accounts = [card('axis'), card('kotak', limit: 50000, available: 50000), bank('sb')];
     final loans = [loan(), loan(id: 'home', name: 'Flat', principal: 2000000, rate: 8.5, emi: 17356, months: 240)];

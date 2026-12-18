@@ -27,6 +27,7 @@ class Liability {
     required this.kind,
     required this.outstanding,
     this.subtitle = '',
+    this.lender,
     this.monthlyPayment,
     this.annualRate,
     this.remainingMonths,
@@ -49,8 +50,15 @@ class Liability {
   /// What is owed right now.
   final double outstanding;
 
-  /// Who it is owed to, or what kind of card it is.
+  /// Who it is owed to, or what kind of card it is. A display line: it falls
+  /// back to a generic word when nothing better is known, so do not build on
+  /// it — use [lender].
   final String subtitle;
+
+  /// Who the loan is actually with, when the user said. Null for a card, and
+  /// null for a loan with no lender recorded, which is what makes it safe to
+  /// name a debt by.
+  final String? lender;
 
   /// What leaves the account each month. Null for a card: what the user pays
   /// is their own choice, and quoting the minimum due as a commitment would
@@ -97,6 +105,22 @@ class Liability {
   /// How much of the original borrowing has been paid off, 0..1. Null for a
   /// card, which has no beginning to measure from.
   final double? paidShare;
+
+  /// How to name this debt in a sentence that stands on its own.
+  ///
+  /// Two loans of the same kind carry the same name — a personal loan from
+  /// one bank and a personal loan from another are both "Personal loan" — so
+  /// "Personal loan next, on 2 Jan" names neither of them. The lender is what
+  /// tells them apart on a statement, so it is what goes in the sentence.
+  /// On the card itself the lender is already on the line below, which is why
+  /// this is only used where the name appears alone.
+  String get sentenceName {
+    final who = lender?.trim() ?? '';
+    if (who.isEmpty || who.toLowerCase() == name.trim().toLowerCase()) {
+      return name;
+    }
+    return '$name ($who)';
+  }
 }
 
 /// Every card with a limit recorded, as a debt.
@@ -165,6 +189,7 @@ List<Liability> loanLiabilities(Iterable<LoanModel> loans, DateTime asOf) {
       kind: LiabilityKind.loan,
       outstanding: standing.outstanding,
       subtitle: loan.lender.trim().isEmpty ? 'Loan' : loan.lender.trim(),
+      lender: loan.lender.trim().isEmpty ? null : loan.lender.trim(),
       monthlyPayment: standing.instalment,
       annualRate: loan.annualInterestRate,
       remainingMonths: standing.remainingInstalments,
