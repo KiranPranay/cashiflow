@@ -327,14 +327,70 @@ Future<void> _apply(String path) async {
       if (raw is! Map<String, dynamic>) {
         _fail('Each category must be an object.');
       }
-      final id = raw['id'];
-      if (id is! String) _fail('A category patch needs its "id".');
-      final current = box.get(id);
-      if (current == null) _fail('No category with id "$id" on the phone.');
+      // No id means a new category. Spelled this way round because the
+      // alternative — creating whatever id was not found — turns a typo in an
+      // id into a silent duplicate of a category that already exists.
+      final id = raw.containsKey('id') ? raw['id'] : _freeCategoryId(box);
+      if (id is! String) _fail('A category\'s "id" must be a string.');
+      final current = box.get(id) ??
+          (raw.containsKey('id')
+              ? _fail('No category with id "$id" on the phone.')
+              : CategoryModel(
+                  id: id,
+                  name: raw['name'] as String? ??
+                      _fail('A new category needs a "name".'),
+                  type: raw['type'] as String? ??
+                      _fail('A new category needs a "type".'),
+                  iconName: 'label',
+                  colorHex: 0xFF00E676,
+                ));
+      final existed = box.containsKey(id);
       final next = _patchCategory(current, raw);
       await box.put(id, next);
-      stdout.writeln('~ category $id  ${current.name.trim()} -> '
-          '${next.name}${_categoryNote(next)}');
+      stdout.writeln('${existed ? '~' : '+'} category $id  '
+          '${current.name.trim()} -> ${next.name}${_categoryNote(next)}');
+      touched++;
+    }
+    await box.flush();
+  }
+
+  // Only the category moves. Everything else about a recorded payment — the
+  // amount, the date, the type, the account — is what the bank actually said
+  // happened, and a filing mistake is no reason to let a script rewrite it.
+  // Those corrections belong in the app, one at a time, with the row in view.
+  final transactions = root['transactions'];
+  if (transactions is List) {
+    final box = await _open<TransactionModel>('transactions_v2');
+    final names = {
+      for (final c in (await _open<CategoryModel>('categories')).values)
+        c.id: c.name
+    };
+    for (final raw in transactions) {
+      if (raw is! Map<String, dynamic>) {
+        _fail('Each transaction must be an object.');
+      }
+      final id = raw['id'];
+      if (id is! String) _fail('A transaction patch needs its "id".');
+      if (!raw.containsKey('categoryId')) {
+        _fail('A transaction patch may only set "categoryId".');
+      }
+      final current = box.get(id);
+      if (current == null) _fail('No transaction with id "$id" on the phone.');
+      final to = raw['categoryId'];
+      // copyWith reads null as "leave it alone", so clearing a category is not
+      // something this can express. Say so rather than appear to do it.
+      if (to is! String) {
+        _fail('"categoryId" must name a category; clearing one is a job for '
+            'the app, not this tool.');
+      }
+      if (!names.containsKey(to)) {
+        _fail('No category with id "$to" on the phone.');
+      }
+      await box.put(id, current.copyWith(categoryId: to));
+      final was = names[current.categoryId] ?? current.categoryId ?? 'none';
+      stdout.writeln('~ payment ${_day(current.timestamp)} '
+          '${current.amount} ${current.title.trim()}  '
+          '$was -> ${names[to]}');
       touched++;
     }
     await box.flush();
@@ -359,8 +415,8 @@ Future<void> _apply(String path) async {
   }
 
   if (touched == 0) {
-    stdout.writeln('Nothing to do: no "loans", "accounts", "categories" or '
-        '"settings" in $path.');
+    stdout.writeln('Nothing to do: no "loans", "accounts", "categories", '
+        '"transactions" or "settings" in $path.');
   } else {
     stdout.writeln('\n$touched record(s) changed in the working copy. '
         'Run push to send them.');
@@ -433,19 +489,37 @@ Map<String, dynamic> _accountToJson(AccountModel a) => {
       'statementDay': a.statementDay,
     };
 
+/// An id no category is using yet.
+///
+/// The app stamps new categories with the clock in milliseconds. A file that
+/// adds four of them runs well inside one millisecond, so the raw clock hands
+/// out the same id four times and three of the categories quietly vanish into
+/// the first. Stepping past what is taken costs nothing and cannot collide.
+String _freeCategoryId(Box<CategoryModel> box) {
+  var n = DateTime.now().millisecondsSinceEpoch;
+  while (box.containsKey(n.toString())) {
+    n++;
+  }
+  return n.toString();
+}
+
 Map<String, dynamic> _categoryToJson(CategoryModel c) => {
       'id': c.id,
       'name': c.name,
       'type': c.type,
       'isPassThrough': c.isPassThrough,
       'isServiceCharge': c.isServiceCharge,
+      'handlingGroup': c.handlingGroup,
+      'expectedRate': c.expectedRate,
     };
 
 /// A short tail for the log line, so a run that quietly changes how a
 /// category's money is counted says so on screen.
 String _categoryNote(CategoryModel c) {
-  if (c.isServiceCharge) return '  [charges for handling]';
-  if (c.isPassThrough) return '  [only passes through]';
+  final where = c.handlingGroup == null ? '' : ', ${c.handlingGroup}';
+  final rate = c.expectedRate == null ? '' : ' @ ${c.expectedRate}%';
+  if (c.isServiceCharge) return '  [charges for handling$where$rate]';
+  if (c.isPassThrough) return '  [only passes through$where$rate]';
   return '';
 }
 
@@ -465,6 +539,22 @@ CategoryModel _patchCategory(CategoryModel current, Map<String, dynamic> patch) 
   }
   if (patch.containsKey('isServiceCharge')) {
     next = next.copyWith(isServiceCharge: patch['isServiceCharge'] as bool);
+  }
+  // These two are nullable, and null means "clear it" rather than "leave it",
+  // which is why they do not go through copyWith.
+  if (patch.containsKey('handlingGroup') || patch.containsKey('expectedRate')) {
+    final group = patch.containsKey('handlingGroup')
+        ? (patch['handlingGroup'] as String?)?.trim()
+        : next.handlingGroup;
+    final rate = patch.containsKey('expectedRate')
+        ? (patch['expectedRate'] as num?)?.toDouble()
+        : next.expectedRate;
+    next = next.withHandling(
+      passesThrough: next.isPassThrough,
+      holdsCharges: next.isServiceCharge,
+      group: (group == null || group.isEmpty) ? null : group,
+      rate: rate,
+    );
   }
   return next;
 }
