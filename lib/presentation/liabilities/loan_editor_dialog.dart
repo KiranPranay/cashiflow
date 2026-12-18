@@ -106,6 +106,21 @@ class _LoanEditorDialogState extends ConsumerState<LoanEditorDialog> {
     return double.tryParse(text);
   }
 
+  /// When the typed balance was true.
+  ///
+  /// A balance with no date behind it does not mean "no date": the schedule
+  /// then runs from the loan's own start, and the form reports a figure the
+  /// user never typed — enter 3,23,358 and watch it preview 1,01,218. Today
+  /// is the only sensible default, because today is when they are reading it
+  /// off a statement, and the row below stays tappable to say otherwise.
+  DateTime? get _balanceAsOf {
+    if (_outstandingValue == null) return null;
+    final fixed = _outstandingAsOf;
+    if (fixed != null) return fixed;
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, now.day);
+  }
+
   LoanTerms get _terms => LoanTerms(
         principal: _principalValue,
         annualRate: _rateValue,
@@ -113,7 +128,7 @@ class _LoanEditorDialogState extends ConsumerState<LoanEditorDialog> {
         start: _start,
         emi: _emiValue > 0 ? _emiValue : null,
         outstandingOverride: _outstandingValue,
-        outstandingAsOf: _outstandingAsOf,
+        outstandingAsOf: _balanceAsOf,
       );
 
   bool get _canSave =>
@@ -133,7 +148,7 @@ class _LoanEditorDialogState extends ConsumerState<LoanEditorDialog> {
       startDate: _start,
       accountId: _accountId,
       outstandingOverride: _outstandingValue,
-      outstandingAsOf: _outstandingValue == null ? null : _outstandingAsOf,
+      outstandingAsOf: _balanceAsOf,
       closed: _closed,
     );
     if (_isNew) {
@@ -265,9 +280,9 @@ class _LoanEditorDialogState extends ConsumerState<LoanEditorDialog> {
             if (_outstandingValue != null)
               _DateRow(
                 label: 'That figure is as of',
-                value: _outstandingAsOf == null
+                value: _balanceAsOf == null
                     ? 'Pick a date'
-                    : formatDay(_outstandingAsOf!),
+                    : formatDay(_balanceAsOf!),
                 onTap: _pickAsOf,
               ),
             if (!_isNew) ...[
