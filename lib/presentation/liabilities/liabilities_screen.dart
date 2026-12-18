@@ -275,11 +275,39 @@ class _LiabilityCard extends StatelessWidget {
                     _Fact(label: 'Next due', value: formatDay(line.nextDue!)),
                   if (line.creditLimit != null && line.creditLimit! > 0)
                     _Fact(
-                        label: 'Limit',
+                        label: line.sharedLimitNote == null
+                            ? 'Limit'
+                            : 'Shared limit',
                         value:
                             formatMoney(line.creditLimit!, withPaise: false)),
+                  if (line.sharedAvailable != null)
+                    _Fact(
+                        label: 'Left to spend',
+                        value: formatMoney(line.sharedAvailable!)),
                 ],
               ),
+              if (line.sharedLimitNote != null) ...[
+                const SizedBox(height: 10),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(Icons.link_rounded,
+                        size: 14, color: scheme.onSurfaceVariant),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        // Worth spelling out: spending on either card leaves
+                        // less for both, which is not how two cards normally
+                        // behave.
+                        '${line.sharedLimitNote!}, so what is spent on one '
+                        'leaves less on the other.',
+                        style: TextStyle(
+                            fontSize: 12, color: scheme.onSurfaceVariant),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
               if (!line.settles) ...[
                 const SizedBox(height: 10),
                 Row(
@@ -347,7 +375,8 @@ class _Progress extends StatelessWidget {
         const SizedBox(height: 5),
         Text(
           isCard
-              ? '${(share * 100).round()}% of the limit used'
+              ? '${(share * 100).round()}% of the '
+                  '${line.sharedLimitNote == null ? 'limit' : 'shared limit'} used'
               : '${(share * 100).round()}% paid off',
           style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
         ),

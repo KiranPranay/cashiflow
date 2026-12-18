@@ -14,6 +14,7 @@ import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/loan_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
+import 'package:cashi_flow/domain/shared_limits.dart';
 
 enum LiabilityKind { creditCard, loan }
 
@@ -31,6 +32,8 @@ class Liability {
     this.remainingLabel,
     this.creditLimit,
     this.utilisation,
+    this.sharedLimitNote,
+    this.sharedAvailable,
     this.nextDue,
     this.settles = true,
     this.paidShare,
@@ -60,8 +63,17 @@ class Liability {
 
   final double? creditLimit;
 
-  /// Share of the limit in use, 0..1.
+  /// Share of the limit in use, 0..1. On a shared limit this is the pool's
+  /// share, not the card's own: a card owing nothing is still against the
+  /// ceiling when the card beside it has used the lot.
   final double? utilisation;
+
+  /// Set when this card draws on a limit it shares, naming the others.
+  final String? sharedLimitNote;
+
+  /// Credit left across the shared pool. Null for a card with a limit of its
+  /// own, where the card's own headroom is the whole story.
+  final double? sharedAvailable;
 
   final DateTime? nextDue;
 
@@ -86,6 +98,12 @@ List<Liability> cardLiabilities(
   for (final account in accounts) {
     final owed = owedOn(account, transactions);
     if (owed == null) continue;
+    // Cards sharing one sanctioned limit each keep their own debt — that is
+    // what lands on each statement — but the limit, the headroom and the
+    // share of it in use belong to the pool.
+    final others = otherCardsOnTheLimit(account, accounts);
+    final members = limitPoolMembers(account, accounts);
+    final shared = others.isNotEmpty;
     out.add(Liability(
       id: account.id,
       name: account.name,
@@ -94,8 +112,12 @@ List<Liability> cardLiabilities(
       // debt; the credit sitting on it is not money the user is liable for.
       outstanding: owed < 0 ? 0 : owed,
       subtitle: 'Credit card',
-      creditLimit: account.creditLimit,
-      utilisation: creditUtilisationOf(account, transactions),
+      creditLimit: shared ? poolLimitOf(members) : account.creditLimit,
+      utilisation: shared
+          ? poolUtilisation(members, transactions)
+          : creditUtilisationOf(account, transactions),
+      sharedLimitNote: sharedLimitNote(others),
+      sharedAvailable: shared ? poolAvailable(members, transactions) : null,
     ));
   }
   return out;

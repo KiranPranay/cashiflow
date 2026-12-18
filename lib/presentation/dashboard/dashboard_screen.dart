@@ -14,6 +14,7 @@ import 'package:cashi_flow/domain/models/user_settings_model.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
 import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
+import 'package:cashi_flow/domain/shared_limits.dart';
 import 'package:cashi_flow/presentation/shared/transaction_editor_dialog.dart';
 import 'package:cashi_flow/presentation/shared/last_scanned_label.dart';
 import 'package:cashi_flow/data/services/notification_service.dart';
@@ -336,12 +337,16 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 itemBuilder: (context, index) {
                   if (index == accounts.length) return _buildAddAccountCard();
                   final acc = accounts[index];
+                  final txs = ref.watch(transactionsStreamProvider).value ??
+                      const <TransactionModel>[];
                   return _buildAccountCard(
                     acc,
-                    displayBalanceOf(
-                        acc,
-                        ref.watch(transactionsStreamProvider).value ??
-                            const <TransactionModel>[]),
+                    // A card on a shared limit shows the pool's headroom:
+                    // its own remaining credit would promise money the card
+                    // beside it has already spent.
+                    availableCreditFor(acc, accounts, txs) ??
+                        displayBalanceOf(acc, txs),
+                    shared: otherCardsOnTheLimit(acc, accounts).isNotEmpty,
                   );
                 },
               ),
@@ -354,7 +359,8 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     );
   }
 
-  Widget _buildAccountCard(AccountModel acc, double balance) {
+  Widget _buildAccountCard(AccountModel acc, double balance,
+      {bool shared = false}) {
     return InkWell(
       onTap: () => context.push('/account/${acc.id}'),
       borderRadius: BorderRadius.circular(24),
@@ -388,7 +394,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
                 )
               ),
               if (acc.type == 'Credit')
-                Text('credit left',
+                Text(shared ? 'credit left (shared)' : 'credit left',
                     style: TextStyle(
                       fontSize: 10,
                       height: 1.1,

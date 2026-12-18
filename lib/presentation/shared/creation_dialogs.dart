@@ -7,6 +7,7 @@ import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
+import 'package:cashi_flow/domain/shared_limits.dart';
 
 Future<void> showAddAccountDialog(BuildContext context, WidgetRef ref) async {
   final nameCtrl = TextEditingController();
@@ -141,6 +142,16 @@ Future<void> showEditAccountDialog(
       text: account.creditLimit > 0 ? account.creditLimit.toStringAsFixed(2) : '');
   String type = account.type;
 
+  // Cards this one could be sharing a sanctioned limit with.
+  final cards = [
+    for (final a in ref.read(accountsStreamProvider).value ??
+        const <AccountModel>[])
+      if (isCreditAccount(a) && a.id != account.id) a
+  ]..sort((a, b) => a.name.compareTo(b.name));
+  final alreadyWith = otherCardsOnTheLimit(
+      account, ref.read(accountsStreamProvider).value ?? const []);
+  String? sharesWithId = alreadyWith.isEmpty ? null : alreadyWith.first.id;
+
   final saved = await showDialog<bool>(
     context: context,
     builder: (ctx) => StatefulBuilder(
@@ -185,6 +196,30 @@ Future<void> showEditAccountDialog(
                     helperText: 'What you owe is this less the credit left',
                   ),
                 ),
+              // Some cards are issued against another card's limit rather
+              // than one of their own. Saying so here stops the app counting
+              // the same sanctioned limit — and the same debt — twice.
+              if (type == 'Credit' && cards.isNotEmpty)
+                DropdownButtonFormField<String?>(
+                  initialValue: sharesWithId,
+                  isExpanded: true,
+                  items: [
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('It has its own limit'),
+                    ),
+                    for (final c in cards)
+                      DropdownMenuItem<String?>(
+                        value: c.id,
+                        child: Text(c.name, overflow: TextOverflow.ellipsis),
+                      ),
+                  ],
+                  onChanged: (v) => setLocal(() => sharesWithId = v),
+                  decoration: const InputDecoration(
+                    labelText: 'Shares its limit with',
+                    helperText: 'Spending on either card leaves less on both',
+                  ),
+                ),
             ],
           ),
         ),
@@ -211,14 +246,52 @@ Future<void> showEditAccountDialog(
   // to the figure it was matched to.
   final targets = adjustmentTargets(account, transactions);
 
+  final accountRepo = ref.read(accountRepositoryProvider);
+  final allAccounts =
+      ref.read(accountsStreamProvider).value ?? const <AccountModel>[];
+  final partner = sharesWithId == null
+      ? null
+      : cards.where((c) => c.id == sharesWithId).firstOrNull;
+
+  // Joining a pool means taking its label. The partner may already be in one
+  // — then its label is the pool's — and otherwise a new one is minted from
+  // both ids so it survives either card being renamed.
+  String? group;
+  if (partner != null) {
+    group = limitPoolOf(partner) ??
+        'pool_${([account.id, partner.id]..sort()).join('_')}';
+  }
+
+  var limit =
+      type == 'Credit' ? (double.tryParse(limitCtrl.text.trim()) ?? 0) : 0.0;
+  // A card joining a pool is sanctioned the pool's limit, so there is no need
+  // to make the user type the same figure twice.
+  if (partner != null && limit <= 0) limit = partner.creditLimit;
+
   final updated = account.copyWith(
     name: name,
     type: type,
     openingBalance: opening,
-    creditLimit:
-        type == 'Credit' ? (double.tryParse(limitCtrl.text.trim()) ?? 0) : 0,
-  );
-  await ref.read(accountRepositoryProvider).updateAccount(updated);
+    creditLimit: limit,
+  ).copyWithLimitGroup(group);
+  await accountRepo.updateAccount(updated);
+
+  if (partner != null && limitPoolOf(partner) != group) {
+    // The other card has to carry the label too, or the pool has one member.
+    await accountRepo.updateAccount(partner.copyWithLimitGroup(group));
+  }
+
+  // Leaving a pool that then holds a single card leaves no pool at all.
+  final leftBehind = limitPoolOf(account);
+  if (leftBehind != null && leftBehind != group) {
+    final remaining = [
+      for (final a in allAccounts)
+        if (a.id != account.id && limitPoolOf(a) == leftBehind) a
+    ];
+    if (remaining.length == 1) {
+      await accountRepo.updateAccount(remaining.single.copyWithLimitGroup(null));
+    }
+  }
 
   final repinned =
       repinAdjustments(account: updated, all: transactions, targets: targets);
