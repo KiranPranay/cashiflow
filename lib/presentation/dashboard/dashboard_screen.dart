@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:cashi_flow/core/money.dart';
+import 'package:cashi_flow/domain/pass_through.dart';
+import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/domain/spending.dart';
 import 'package:cashi_flow/presentation/shared/confirm_delete.dart';
 import 'package:cashi_flow/domain/balance.dart';
@@ -146,10 +148,16 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
         ));
         final waiting = awaitingReviewTotal(txs, accounts: accounts);
 
-        // Self transfers, card rotations and reconciliation entries move
-        // balances without being spending or earning; countsAsSpending is the
-        // one place that judgement is made, so this agrees with My Spending.
-        final thisMonth = overviewFor(txs, now: DateTime.now());
+        // Self transfers, card rotations, reconciliation entries and money
+        // that only passed through all move balances without being spending or
+        // earning; countsAsSpending is the one place that judgement is made,
+        // so this agrees with My Spending instead of quietly reporting more.
+        final thisMonth = overviewFor(
+          txs,
+          now: DateTime.now(),
+          rules: PassThroughRules.from(
+              ref.watch(categoriesStreamProvider).value ?? const []),
+        );
         final currentMonthExpenses = thisMonth.spent;
         final currentMonthIncome = thisMonth.earned;
 

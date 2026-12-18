@@ -12,6 +12,10 @@
 ///    the purchases it settles were already recorded on the card, so counting
 ///    the payment shows the same money leaving twice. 47 of these in the same
 ///    cycle.
+///  - **Money that only passes through.** Funds handled on someone else's
+///    behalf, or routed through one instrument to reach another, typed as
+///    ordinary income and expense because that is how the bank reported them.
+///    See [PassThroughRules]; the user marks the categories these land in.
 ///  - **Balance adjustments.** A reconciliation entry exists to make a derived
 ///    balance agree with a bank statement. It is bookkeeping, not behaviour.
 ///
@@ -29,14 +33,30 @@ import 'package:cashi_flow/core/money.dart';
 import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
+import 'package:cashi_flow/domain/pass_through.dart';
 
 /// True when [tx] is money that genuinely left the user's hands.
-bool countsAsSpending(TransactionModel tx) =>
-    isConfirmed(tx) && tx.type == 'Expense' && !_isInternal(tx);
+///
+/// [rules] defaults to marking nothing, so a ledger where the user has said
+/// nothing about pass-through money behaves exactly as it always did.
+bool countsAsSpending(
+  TransactionModel tx, {
+  PassThroughRules rules = PassThroughRules.none,
+}) =>
+    isConfirmed(tx) &&
+    tx.type == 'Expense' &&
+    !_isInternal(tx) &&
+    !rules.movesThrough(tx.categoryId);
 
 /// True when [tx] is money that genuinely arrived.
-bool countsAsEarning(TransactionModel tx) =>
-    isConfirmed(tx) && tx.type == 'Income' && !_isInternal(tx);
+bool countsAsEarning(
+  TransactionModel tx, {
+  PassThroughRules rules = PassThroughRules.none,
+}) =>
+    isConfirmed(tx) &&
+    tx.type == 'Income' &&
+    !_isInternal(tx) &&
+    !rules.movesThrough(tx.categoryId);
 
 /// Money shuffled between the user's own accounts, or written in to reconcile
 /// a balance. Real in the ledger, but not spending or earning.
@@ -82,6 +102,7 @@ List<MonthSpend> monthlySpend(
   Iterable<TransactionModel> transactions, {
   required DateTime upTo,
   int months = 6,
+  PassThroughRules rules = PassThroughRules.none,
 }) {
   final spent = List<double>.filled(months, 0);
   final earned = List<double>.filled(months, 0);
@@ -95,8 +116,8 @@ List<MonthSpend> monthlySpend(
         (last.month - tx.timestamp.month);
     if (back < 0 || back >= months) continue;
     final i = months - 1 - back;
-    if (countsAsSpending(tx)) spent[i] += tx.amount;
-    if (countsAsEarning(tx)) earned[i] += tx.amount;
+    if (countsAsSpending(tx, rules: rules)) spent[i] += tx.amount;
+    if (countsAsEarning(tx, rules: rules)) earned[i] += tx.amount;
   }
 
   return [
@@ -147,13 +168,16 @@ List<CategorySpend> spendByCategory(
   required DateTime from,
   required DateTime to,
 }) {
+  // The categories are already here, so the rules come free rather than being
+  // threaded in from the caller and risking a mismatch with the names.
+  final rules = PassThroughRules.from(categories);
   final names = {for (final c in categories) c.id: c.name};
   final totals = <String?, double>{};
   final counts = <String?, int>{};
   var overall = 0.0;
 
   for (final tx in transactions) {
-    if (!countsAsSpending(tx)) continue;
+    if (!countsAsSpending(tx, rules: rules)) continue;
     if (tx.timestamp.isBefore(from) || !tx.timestamp.isBefore(to)) continue;
     // A category that has since been deleted is as good as none at all, and
     // showing its raw id would be meaningless.
@@ -199,13 +223,14 @@ List<MerchantSpend> topMerchants(
   required DateTime from,
   required DateTime to,
   int limit = 5,
+  PassThroughRules rules = PassThroughRules.none,
 }) {
   final totals = <String, double>{};
   final counts = <String, int>{};
   final display = <String, String>{};
 
   for (final tx in transactions) {
-    if (!countsAsSpending(tx)) continue;
+    if (!countsAsSpending(tx, rules: rules)) continue;
     if (tx.timestamp.isBefore(from) || !tx.timestamp.isBefore(to)) continue;
     final name = tx.title.trim();
     if (name.isEmpty) continue;
@@ -237,6 +262,9 @@ class MonthOverview {
     required this.daysInThisMonth,
     required this.awaitingReview,
     required this.transactionCount,
+    this.handledIn = 0,
+    this.handledOut = 0,
+    this.serviceCharges = 0,
   });
 
   /// First day of the month being reported.
@@ -258,6 +286,32 @@ class MonthOverview {
 
   /// How many payments [spent] is made of.
   final int transactionCount;
+
+  /// Money that arrived this month and only passed through. Not in [earned].
+  final double handledIn;
+
+  /// Money that left again the same way. Not in [spent].
+  final double handledOut;
+
+  /// What third parties charged this month for handling it.
+  ///
+  /// A subset of [spent], not an addition to it: a charge is money genuinely
+  /// gone, so it belongs in the spending total as well as on its own line.
+  final double serviceCharges;
+
+  /// True when there is a pass-through arrangement worth reporting this month.
+  bool get hasPassThrough =>
+      handledIn > 0 || handledOut > 0 || serviceCharges > 0;
+
+  /// What the handling actually cost, as a percentage of the money that came
+  /// in. Null when nothing came in, so there is no base to charge against.
+  ///
+  /// Measured against the incoming side because that is what a handler is
+  /// paid on, and because the outgoing side of one arrangement can span
+  /// several legs — a payment in, a bill settled, a withdrawal — which would
+  /// count the same money more than once.
+  double? get chargeRate =>
+      effectiveRate(charged: serviceCharges, handled: handledIn);
 
   /// What was kept this month.
   double get net => earned - spent;
@@ -291,12 +345,14 @@ class MonthOverview {
 MonthOverview overviewFor(
   Iterable<TransactionModel> transactions, {
   required DateTime now,
+  PassThroughRules rules = PassThroughRules.none,
 }) {
   final thisMonth = startOfMonth(now);
   final nextMonth = monthBefore(now, -1);
   final lastMonth = monthBefore(now, 1);
 
   var spent = 0.0, earned = 0.0, previous = 0.0, waiting = 0.0;
+  var handledIn = 0.0, handledOut = 0.0, charges = 0.0;
   var count = 0;
 
   for (final tx in transactions) {
@@ -306,11 +362,24 @@ MonthOverview overviewFor(
     if (inThisMonth &&
         isAwaitingReview(tx) &&
         tx.type == 'Expense' &&
-        !_isInternal(tx)) {
+        !_isInternal(tx) &&
+        !rules.movesThrough(tx.categoryId)) {
       waiting += tx.amount;
     }
 
-    if (countsAsSpending(tx)) {
+    if (inThisMonth && isConfirmed(tx) && rules.movesThrough(tx.categoryId)) {
+      if (tx.type == 'Income') handledIn += tx.amount;
+      if (tx.type == 'Expense') handledOut += tx.amount;
+    }
+
+    if (inThisMonth &&
+        isConfirmed(tx) &&
+        tx.type == 'Expense' &&
+        rules.isCharge(tx.categoryId)) {
+      charges += tx.amount;
+    }
+
+    if (countsAsSpending(tx, rules: rules)) {
       if (inThisMonth) {
         spent += tx.amount;
         count++;
@@ -318,7 +387,7 @@ MonthOverview overviewFor(
           tx.timestamp.isBefore(thisMonth)) {
         previous += tx.amount;
       }
-    } else if (countsAsEarning(tx) && inThisMonth) {
+    } else if (countsAsEarning(tx, rules: rules) && inThisMonth) {
       earned += tx.amount;
     }
   }
@@ -335,5 +404,8 @@ MonthOverview overviewFor(
     daysInThisMonth: total,
     awaitingReview: waiting,
     transactionCount: count,
+    handledIn: handledIn,
+    handledOut: handledOut,
+    serviceCharges: charges,
   );
 }

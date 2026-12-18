@@ -5,10 +5,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:cashi_flow/domain/models/account_model.dart';
+import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/loan_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
+import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/domain/providers/last_scan_provider.dart';
 import 'package:cashi_flow/domain/providers/loan_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
@@ -61,6 +63,10 @@ void main() {
         transactionsStreamProvider
             .overrideWith((ref) => Stream.value(const <TransactionModel>[])),
         loansStreamProvider.overrideWith((ref) => Stream.value(loans)),
+        // The month's figures ask the categories which money only passed
+        // through, so the dashboard reads this box now.
+        categoriesStreamProvider
+            .overrideWith((ref) => Stream.value(const <CategoryModel>[])),
         userSettingsStreamProvider
             .overrideWith((ref) => Stream.value(UserSettingsModel())),
         // The label ticks every 30s on its own; a test that leaves that

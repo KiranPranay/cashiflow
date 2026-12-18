@@ -16,6 +16,7 @@ import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
+import 'package:cashi_flow/domain/pass_through.dart';
 import 'package:cashi_flow/domain/spending.dart';
 
 /// Payments at or under this are the ones that do not feel like spending at the
@@ -241,8 +242,12 @@ MonthProfile profileFor({
   required DateTime now,
   int trendMonths = 6,
 }) {
-  final overview = overviewFor(transactions, now: now);
-  final trend = monthlySpend(transactions, upTo: now, months: trendMonths);
+  // Derived here rather than taken as an argument: the categories are already
+  // on hand, so the rules cannot drift out of step with the names they go with.
+  final rules = PassThroughRules.from(categories);
+  final overview = overviewFor(transactions, now: now, rules: rules);
+  final trend = monthlySpend(transactions,
+      upTo: now, months: trendMonths, rules: rules);
   final monthStart = startOfMonth(now);
   final monthEnd = monthBefore(now, -1);
   final lastStart = monthBefore(now, 1);
@@ -250,7 +255,8 @@ MonthProfile profileFor({
   final categoryRows = spendByCategory(transactions, categories,
       from: monthStart, to: monthEnd);
   final payeeRows =
-      topMerchants(transactions, from: monthStart, to: monthEnd, limit: 5);
+      topMerchants(transactions,
+          from: monthStart, to: monthEnd, limit: 5, rules: rules);
 
   final creditAccounts = {
     for (final a in accounts.where(isCreditAccount)) a.id,
@@ -280,7 +286,7 @@ MonthProfile profileFor({
   final lastMonthByCategory = <String, double>{};
 
   for (final tx in transactions) {
-    if (!countsAsSpending(tx)) continue;
+    if (!countsAsSpending(tx, rules: rules)) continue;
     final at = tx.timestamp;
 
     // Last month's category totals, for the jump comparison.
