@@ -95,6 +95,13 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               child: _buildAccountsSection(accountsAsync),
             ),
 
+            // What I owe: cards and loans together, with a door into the
+            // terms behind them.
+            SliverToBoxAdapter(
+              child: _buildOwedSection(
+                  accountsAsync, transactionsAsync, loans),
+            ),
+
             // Recent Activity Section
             const SliverToBoxAdapter(
               child: Padding(
@@ -356,6 +363,116 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       },
       loading: () => const SizedBox.shrink(),
       error: (_, __) => const SizedBox.shrink(),
+    );
+  }
+
+  /// Cards and loans on the dashboard, and the way in to the detail.
+  ///
+  /// The header already carries an "owed" line, but a figure inside a gradient
+  /// reads as a statistic rather than as somewhere to go, so loans stayed
+  /// invisible to anyone who had not already found it. This is the section
+  /// that says they exist.
+  Widget _buildOwedSection(
+    AsyncValue<List<AccountModel>> accountsAsync,
+    AsyncValue<List<TransactionModel>> transactionsAsync,
+    List<LoanModel> loans,
+  ) {
+    final accounts = accountsAsync.value ?? const <AccountModel>[];
+    if (accounts.isEmpty && loans.isEmpty) return const SizedBox.shrink();
+
+    final items = liabilitiesFrom(
+      accounts: accounts,
+      transactions: transactionsAsync.value ?? const <TransactionModel>[],
+      loans: loans,
+      asOf: DateTime.now(),
+    );
+    final total = totalOutstanding(items);
+    final monthly = monthlyCommitment(items);
+    final soonest = nextDueAmong(items);
+    final cardCount =
+        items.where((l) => l.kind == LiabilityKind.creditCard).length;
+    final loanCount = items.where((l) => l.kind == LiabilityKind.loan).length;
+    final scheme = Theme.of(context).colorScheme;
+
+    // "2 cards and 1 loan", and only the halves that exist.
+    final parts = <String>[
+      if (cardCount > 0) '$cardCount card${cardCount == 1 ? '' : 's'}',
+      if (loanCount > 0) '$loanCount loan${loanCount == 1 ? '' : 's'}',
+    ];
+    final composition = parts.isEmpty ? '' : 'Across ${parts.join(' and ')}';
+
+    // The second line is the one that earns the section: what leaves the
+    // account whatever else happens, and when. With no loans on file there is
+    // no commitment to state, so it says what the screen is for instead.
+    final String detail;
+    if (loanCount == 0) {
+      detail = 'Add a loan to follow its rate, tenure and EMI here';
+    } else if (soonest?.nextDue != null && monthly > 0) {
+      detail = '${formatMoney(monthly, withPaise: false)} a month · next due '
+          '${formatDay(soonest!.nextDue!)}';
+    } else if (monthly > 0) {
+      detail = '${formatMoney(monthly, withPaise: false)} a month';
+    } else {
+      detail = '';
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(left: 24, right: 24, top: 24),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(bottom: 12),
+            child: Text('What I owe',
+                style: TextStyle(fontWeight: FontWeight.w800, fontSize: 20)),
+          ),
+          InkWell(
+            onTap: () => context.push('/liabilities'),
+            borderRadius: BorderRadius.circular(20),
+            child: Container(
+              padding: const EdgeInsets.fromLTRB(20, 18, 12, 18),
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: scheme.outlineVariant),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          // Paise on a debt of lakhs are noise; the liabilities
+                          // screen states it the same way.
+                          formatMoney(total, withPaise: false),
+                          style: const TextStyle(
+                              fontSize: 26, fontWeight: FontWeight.w800),
+                        ),
+                        if (composition.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(composition,
+                              style: TextStyle(
+                                  fontSize: 13,
+                                  color: scheme.onSurfaceVariant)),
+                        ],
+                        if (detail.isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(detail,
+                              style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.primary)),
+                        ],
+                      ],
+                    ),
+                  ),
+                  Icon(Icons.chevron_right, color: scheme.onSurfaceVariant),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
