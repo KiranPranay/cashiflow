@@ -18,6 +18,7 @@ void main() {
     double limit = 147000,
     double creditLeft = 70,
     String? group,
+    int? billsOn,
   }) =>
       AccountModel(
         id: id,
@@ -27,6 +28,7 @@ void main() {
         creditLimit: limit,
         openingBalance: creditLeft,
         limitGroup: group,
+        statementDay: billsOn,
       );
 
   // Privilege has used all but 70 of the pool; Flipkart has spent nothing, so
@@ -139,6 +141,26 @@ void main() {
       expect(line.sharedLimitNote, isNull);
       expect(line.sharedAvailable, isNull);
       expect(line.utilisation, closeTo(0.998, 0.001));
+    });
+
+    test('one limit, two billing days', () {
+      // The real pair is billed eleven days apart. The limit is shared; the
+      // statement is not, so neither card may take the other's date.
+      final privDec = card('Axis Privilege',
+          creditLeft: 70, group: 'axis', billsOn: 20);
+      final flipJan = card('Flipkart Axis',
+          creditLeft: 147000, group: 'axis', billsOn: 10);
+      final asOf = DateTime(2026, 12, 18);
+      final billed = cardLiabilities([privDec, flipJan], none, asOf: asOf);
+
+      final p = billed.firstWhere((l) => l.id == 'Axis Privilege');
+      final f = billed.firstWhere((l) => l.id == 'Flipkart Axis');
+      expect(p.nextStatement, DateTime(2026, 12, 20));
+      expect(f.nextStatement, DateTime(2027, 1, 10));
+      // Still one shared limit, whatever the dates say.
+      expect(p.sharedAvailable, 70);
+      expect(f.sharedAvailable, 70);
+      expect(totalCreditLimit([privDec, flipJan]), 147000);
     });
 
     test('three cards on one limit name both of the others', () {

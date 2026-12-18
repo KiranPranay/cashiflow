@@ -12,7 +12,9 @@ void main() {
   final asOf = DateTime(2026, 12, 17);
 
   AccountModel card(String id,
-          {double limit = 100000, double available = 60000}) =>
+          {double limit = 100000,
+          double available = 60000,
+          int? billsOn}) =>
       AccountModel(
         id: id,
         name: id,
@@ -20,6 +22,7 @@ void main() {
         balance: 0,
         creditLimit: limit,
         openingBalance: available,
+        statementDay: billsOn,
       );
 
   AccountModel bank(String id, {double opening = 50000}) => AccountModel(
@@ -75,6 +78,44 @@ void main() {
           [card('x', limit: 50000, available: 60000)],
           const <TransactionModel>[]);
       expect(lines.single.outstanding, 0);
+    });
+
+    test('carries the day its bill is cut, and how far off that is', () {
+      final lines = cardLiabilities(
+        [card('axis', billsOn: 20)],
+        const <TransactionModel>[],
+        asOf: asOf,
+      );
+      expect(lines.single.nextStatement, DateTime(2026, 12, 20));
+      expect(lines.single.daysToNextStatement, 3);
+    });
+
+    test('a card with no billing day recorded states none', () {
+      final lines = cardLiabilities(
+        [card('axis')],
+        const <TransactionModel>[],
+        asOf: asOf,
+      );
+      expect(lines.single.nextStatement, isNull);
+      expect(lines.single.daysToNextStatement, isNull);
+    });
+
+    test('without a reference day the billing date is left unsaid', () {
+      // A day of the month only becomes a date relative to some given day.
+      final lines =
+          cardLiabilities([card('axis', billsOn: 20)], const <TransactionModel>[]);
+      expect(lines.single.nextStatement, isNull);
+    });
+
+    test('a bill date is never read as a payment due date', () {
+      // The two are different dates and only one of them is money leaving.
+      final lines = cardLiabilities(
+        [card('axis', billsOn: 20)],
+        const <TransactionModel>[],
+        asOf: asOf,
+      );
+      expect(lines.single.nextDue, isNull);
+      expect(nextDueAmong(lines), isNull);
     });
 
     test('a card states no monthly commitment', () {

@@ -52,6 +52,14 @@ class AccountModel extends HiveObject {
   @HiveField(9)
   final String? limitGroup;
 
+  /// The day of the month the card's bill is generated, 1–31.
+  ///
+  /// Not the payment due date: this is the day the statement is cut, which is
+  /// what decides which bill a purchase lands on. Null on a card whose cycle
+  /// has not been recorded, and on everything that is not a card.
+  @HiveField(10)
+  final int? statementDay;
+
   AccountModel({
     required this.id,
     required this.name,
@@ -61,6 +69,7 @@ class AccountModel extends HiveObject {
     this.openingBalanceDate,
     this.creditLimit = 0.0,
     this.limitGroup,
+    this.statementDay,
     this.colorHex = 0xFFAAAAAA,
     this.iconName = 'account_balance',
   });
@@ -74,6 +83,7 @@ class AccountModel extends HiveObject {
     DateTime? openingBalanceDate,
     double? creditLimit,
     String? limitGroup,
+    int? statementDay,
     int? colorHex,
     String? iconName,
   }) {
@@ -86,16 +96,31 @@ class AccountModel extends HiveObject {
       openingBalanceDate: openingBalanceDate ?? this.openingBalanceDate,
       creditLimit: creditLimit ?? this.creditLimit,
       limitGroup: limitGroup ?? this.limitGroup,
+      statementDay: statementDay ?? this.statementDay,
       colorHex: colorHex ?? this.colorHex,
       iconName: iconName ?? this.iconName,
     );
   }
 
   /// Sets — or with null clears — the shared-limit label.
+  AccountModel copyWithLimitGroup(String? group) =>
+      _copyExactly(limitGroup: group, statementDay: statementDay);
+
+  /// Sets — or with null clears — the day the card's bill is generated.
+  AccountModel copyWithStatementDay(int? day) =>
+      _copyExactly(limitGroup: limitGroup, statementDay: day);
+
+  /// A copy in which the nullable card fields are stated outright.
   ///
-  /// [copyWith] cannot do this: it reads null as "leave it alone", so there
-  /// would be no way to take a card back out of a pool.
-  AccountModel copyWithLimitGroup(String? group) => AccountModel(
+  /// [copyWith] cannot clear either of them: it reads null as "leave it
+  /// alone", so there would be no way to take a card back out of a pool or to
+  /// forget a billing day once it had been recorded. Both are required here so
+  /// that a caller has to say what happens to each.
+  AccountModel _copyExactly({
+    required String? limitGroup,
+    required int? statementDay,
+  }) =>
+      AccountModel(
         id: id,
         name: name,
         type: type,
@@ -104,7 +129,8 @@ class AccountModel extends HiveObject {
         openingBalance: openingBalance,
         openingBalanceDate: openingBalanceDate,
         creditLimit: creditLimit,
-        limitGroup: group,
+        limitGroup: limitGroup,
+        statementDay: statementDay,
         colorHex: colorHex,
         iconName: iconName,
       );

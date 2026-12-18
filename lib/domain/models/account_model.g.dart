@@ -25,6 +25,7 @@ class AccountModelAdapter extends TypeAdapter<AccountModel> {
       openingBalanceDate: fields[8] as DateTime?,
       creditLimit: fields[4] as double,
       limitGroup: fields[9] as String?,
+      statementDay: fields[10] as int?,
       colorHex: fields[5] as int,
       iconName: fields[6] as String,
     );
@@ -33,7 +34,7 @@ class AccountModelAdapter extends TypeAdapter<AccountModel> {
   @override
   void write(BinaryWriter writer, AccountModel obj) {
     writer
-      ..writeByte(10)
+      ..writeByte(11)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -53,7 +54,9 @@ class AccountModelAdapter extends TypeAdapter<AccountModel> {
       ..writeByte(8)
       ..write(obj.openingBalanceDate)
       ..writeByte(9)
-      ..write(obj.limitGroup);
+      ..write(obj.limitGroup)
+      ..writeByte(10)
+      ..write(obj.statementDay);
   }
 
   @override

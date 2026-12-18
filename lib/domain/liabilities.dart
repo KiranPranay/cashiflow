@@ -11,6 +11,7 @@
 library;
 
 import 'package:cashi_flow/domain/balance.dart';
+import 'package:cashi_flow/domain/billing_cycle.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/loan_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
@@ -34,6 +35,8 @@ class Liability {
     this.utilisation,
     this.sharedLimitNote,
     this.sharedAvailable,
+    this.nextStatement,
+    this.daysToNextStatement,
     this.nextDue,
     this.settles = true,
     this.paidShare,
@@ -75,6 +78,17 @@ class Liability {
   /// own, where the card's own headroom is the whole story.
   final double? sharedAvailable;
 
+  /// When this card's next bill is cut. Null for a loan, and for a card whose
+  /// billing day has not been recorded.
+  ///
+  /// Not a payment due date — see [billing_cycle]. It is kept apart from
+  /// [nextDue] for that reason: one is a date money must leave by, the other
+  /// is the day the card decides what to ask for.
+  final DateTime? nextStatement;
+
+  /// Whole days until [nextStatement], 0 on the day itself.
+  final int? daysToNextStatement;
+
   final DateTime? nextDue;
 
   /// False when a loan's instalment does not cover its interest.
@@ -92,8 +106,9 @@ class Liability {
 /// nothing is worse than a total that says it is missing one.
 List<Liability> cardLiabilities(
   Iterable<AccountModel> accounts,
-  Iterable<TransactionModel> transactions,
-) {
+  Iterable<TransactionModel> transactions, {
+  DateTime? asOf,
+}) {
   final out = <Liability>[];
   for (final account in accounts) {
     final owed = owedOn(account, transactions);
@@ -118,6 +133,13 @@ List<Liability> cardLiabilities(
           : creditUtilisationOf(account, transactions),
       sharedLimitNote: sharedLimitNote(others),
       sharedAvailable: shared ? poolAvailable(members, transactions) : null,
+      // The billing day is a day of the month; which date that lands on next
+      // only means anything relative to a given day, so without one the cycle
+      // is left unsaid rather than guessed from the clock in here.
+      nextStatement:
+          asOf == null ? null : nextStatementOn(account.statementDay, asOf),
+      daysToNextStatement:
+          asOf == null ? null : daysToStatement(account.statementDay, asOf),
     ));
   }
   return out;
@@ -169,7 +191,7 @@ List<Liability> liabilitiesFrom({
   required DateTime asOf,
 }) {
   final all = [
-    ...cardLiabilities(accounts, transactions),
+    ...cardLiabilities(accounts, transactions, asOf: asOf),
     ...loanLiabilities(loans, asOf),
   ]..sort((a, b) => b.outstanding.compareTo(a.outstanding));
   return all;

@@ -284,6 +284,15 @@ class _LiabilityCard extends StatelessWidget {
                     _Fact(
                         label: 'Left to spend',
                         value: formatMoney(line.sharedAvailable!)),
+                  if (line.nextStatement != null)
+                    _Fact(
+                      label: 'Bill generates',
+                      value: formatDay(line.nextStatement!),
+                      // The countdown is the half of this worth acting on:
+                      // what goes on the card after the bill is cut has a
+                      // whole extra month before it has to be paid.
+                      hint: _statementTiming(line.daysToNextStatement),
+                    ),
                 ],
               ),
               if (line.sharedLimitNote != null) ...[
@@ -337,6 +346,14 @@ class _LiabilityCard extends StatelessWidget {
 
   static String _trim(double value) =>
       value == value.roundToDouble() ? value.toStringAsFixed(0) : '$value';
+
+  /// How far off the bill is, in words. Null days means no date to count to.
+  static String? _statementTiming(int? days) {
+    if (days == null) return null;
+    if (days == 0) return 'today';
+    if (days == 1) return 'tomorrow';
+    return 'in $days days';
+  }
 }
 
 /// How far through this debt the user is.
@@ -386,10 +403,14 @@ class _Progress extends StatelessWidget {
 }
 
 class _Fact extends StatelessWidget {
-  const _Fact({required this.label, required this.value});
+  const _Fact({required this.label, required this.value, this.hint});
 
   final String label;
   final String value;
+
+  /// A quieter line under the value, for context the value cannot carry on
+  /// its own — how far off a date is, say.
+  final String? hint;
 
   @override
   Widget build(BuildContext context) {
@@ -406,6 +427,10 @@ class _Fact extends StatelessWidget {
         Text(value,
             style:
                 const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+        if (hint != null)
+          Text(hint!,
+              style: TextStyle(
+                  fontSize: 10.5, color: scheme.onSurfaceVariant)),
       ],
     );
   }

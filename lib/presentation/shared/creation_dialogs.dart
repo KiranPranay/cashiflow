@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import 'package:cashi_flow/domain/balance.dart';
+import 'package:cashi_flow/domain/billing_cycle.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
@@ -13,6 +14,7 @@ Future<void> showAddAccountDialog(BuildContext context, WidgetRef ref) async {
   final nameCtrl = TextEditingController();
   final balCtrl = TextEditingController();
   final limitCtrl = TextEditingController();
+  final billDayCtrl = TextEditingController();
   String type = 'Bank';
   
   await showDialog(
@@ -50,6 +52,15 @@ Future<void> showAddAccountDialog(BuildContext context, WidgetRef ref) async {
                   helperText: 'What you owe is this less the credit left',
                 ),
               ),
+            if (type == 'Credit')
+              TextField(
+                controller: billDayCtrl,
+                keyboardType: TextInputType.number,
+                decoration: const InputDecoration(
+                  labelText: 'Bill generates on day',
+                  helperText: 'The day of the month the statement is cut',
+                ),
+              ),
           ],
         ),
         actions: [
@@ -71,6 +82,11 @@ Future<void> showAddAccountDialog(BuildContext context, WidgetRef ref) async {
                 // twice the outstanding, which made "how much is left" fiction.
                 creditLimit:
                     type == 'Credit' ? (double.tryParse(limitCtrl.text) ?? 0) : 0,
+                // The day the statement is cut, when it is known. Only a card
+                // has one.
+                statementDay: type == 'Credit'
+                    ? validStatementDay(int.tryParse(billDayCtrl.text.trim()))
+                    : null,
                 iconName: 'account_balance',
               ));
               Navigator.pop(ctx);
@@ -140,6 +156,8 @@ Future<void> showEditAccountDialog(
       TextEditingController(text: account.openingBalance.toStringAsFixed(2));
   final limitCtrl = TextEditingController(
       text: account.creditLimit > 0 ? account.creditLimit.toStringAsFixed(2) : '');
+  final billDayCtrl =
+      TextEditingController(text: account.statementDay?.toString() ?? '');
   String type = account.type;
 
   // Cards this one could be sharing a sanctioned limit with.
@@ -194,6 +212,18 @@ Future<void> showEditAccountDialog(
                     prefixText: '₹',
                     labelText: 'Total limit',
                     helperText: 'What you owe is this less the credit left',
+                  ),
+                ),
+              // The statement day, not the due date. Two cards on one limit
+              // can still be billed on different days, so this is asked per
+              // card and never copied across a pool.
+              if (type == 'Credit')
+                TextField(
+                  controller: billDayCtrl,
+                  keyboardType: TextInputType.number,
+                  decoration: const InputDecoration(
+                    labelText: 'Bill generates on day',
+                    helperText: 'The day of the month the statement is cut',
                   ),
                 ),
               // Some cards are issued against another card's limit rather
@@ -268,12 +298,21 @@ Future<void> showEditAccountDialog(
   // to make the user type the same figure twice.
   if (partner != null && limit <= 0) limit = partner.creditLimit;
 
-  final updated = account.copyWith(
-    name: name,
-    type: type,
-    openingBalance: opening,
-    creditLimit: limit,
-  ).copyWithLimitGroup(group);
+  // Anything that is not a day of the month is taken as "not recorded", and
+  // an account that stops being a card stops having a billing day.
+  final billDay = type == 'Credit'
+      ? validStatementDay(int.tryParse(billDayCtrl.text.trim()))
+      : null;
+
+  final updated = account
+      .copyWith(
+        name: name,
+        type: type,
+        openingBalance: opening,
+        creditLimit: limit,
+      )
+      .copyWithLimitGroup(group)
+      .copyWithStatementDay(billDay);
   await accountRepo.updateAccount(updated);
 
   if (partner != null && limitPoolOf(partner) != group) {
