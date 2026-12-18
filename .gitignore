@@ -55,3 +55,6 @@ apikey.txt
 
 # Reference documents (loan statements etc.) — personal, never commit.
 /ref/
+# The working copy of the phone's own boxes, pulled by tool/cashi.dart.
+# Real balances and real transactions — never commit.
+/.devicedata/

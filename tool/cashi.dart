@@ -1,0 +1,388 @@
+/// Cashi Flow from the terminal.
+///
+/// Entering a loan by hand means a dozen taps, a date picker and a screenshot
+/// after each one to check nothing landed in the wrong field. That is fine
+/// once. It is not fine for four loans off four statements, and every one of
+/// those taps is a chance to put 7305 into the instalment box.
+///
+/// So this drives the data directly. The app keeps everything in Hive boxes
+/// under its private directory; this copies them off the phone, edits them
+/// with the app's own models and adapters — so a malformed record cannot be
+/// written in the first place — and copies them back.
+///
+/// It deliberately does NOT open a door in the app. A debug receiver or a
+/// deeplink would be a way into a live financial app that outlives the one
+/// afternoon it was needed for. Everything here runs on this machine, over a
+/// cable, against a debuggable build.
+///
+/// Usage:
+///   dart run tool/cashi.dart pull                 copy the boxes off the phone
+///   dart run tool/cashi.dart show loans           print a box as JSON
+///   dart run tool/cashi.dart apply changes.json   edit the local copy
+///   dart run tool/cashi.dart push                 copy the boxes back
+///
+/// pull always keeps a timestamped backup, and push stops the app first, so
+/// the app cannot overwrite what was just written from under it.
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:hive/hive.dart';
+
+import 'package:cashi_flow/domain/models/account_model.dart';
+import 'package:cashi_flow/domain/models/category_model.dart';
+import 'package:cashi_flow/domain/models/loan_model.dart';
+import 'package:cashi_flow/domain/models/transaction_model.dart';
+import 'package:cashi_flow/domain/models/user_settings_model.dart';
+
+const _package = 'com.weberq.cashiflow';
+const _appDir = 'app_flutter';
+
+/// The boxes the app opens, by name. Every one is pulled and pushed together:
+/// a half-copied set is a set where a loan can point at an account that is not
+/// there yet.
+const _boxes = [
+  'transactions_v2',
+  'accounts',
+  'categories',
+  'user_settings',
+  'loans',
+];
+
+/// Where the working copy lives. Untracked on purpose — it is somebody's real
+/// money, not source.
+Directory get _work => Directory('.devicedata');
+
+Future<void> main(List<String> args) async {
+  if (args.isEmpty) {
+    _usage();
+    exit(64);
+  }
+  try {
+    switch (args.first) {
+      case 'pull':
+        await _pull();
+      case 'show':
+        await _show(args.length > 1 ? args[1] : 'loans');
+      case 'apply':
+        if (args.length < 2) _fail('apply needs a JSON file.');
+        await _apply(args[1]);
+      case 'push':
+        await _push();
+      case 'help':
+      case '--help':
+      case '-h':
+        _usage();
+      default:
+        _fail('Unknown command "${args.first}".');
+    }
+  } on _ToolError catch (e) {
+    stderr.writeln('x ${e.message}');
+    exit(1);
+  }
+  exit(0);
+}
+
+void _usage() {
+  stdout.writeln('''
+Cashi Flow, from the terminal.
+
+  pull                    copy the phone's boxes into .devicedata/ (+ a backup)
+  show <box>              print a box as JSON; default "loans"
+  apply <file.json>       upsert loans and patch accounts in the local copy
+  push                    stop the app, copy the boxes back, leave it stopped
+
+Boxes: ${_boxes.join(', ')}
+
+A changes file looks like:
+{
+  "loans": [
+    {"id": "saison-a", "name": "Personal loan", "lender": "Credit Saison",
+     "principal": 18949, "annualInterestRate": 22.99, "emiAmount": 1783,
+     "tenureMonths": 12, "startDate": "2027-01-03"}
+  ],
+  "accounts": [
+    {"id": "1788345297718", "statementDay": 20}
+  ]
+}
+
+Loans are upserted whole, by id. Accounts are patched: only the fields named
+are touched, because an account carries a ledger's worth of meaning and this
+should never be the thing that quietly resets an opening balance.''');
+}
+
+// ---------------------------------------------------------------- the phone
+
+Future<void> _pull() async {
+  _requireDevice();
+  await _work.create(recursive: true);
+  final stamp = DateTime.now()
+      .toIso8601String()
+      .replaceAll(RegExp(r'[:.]'), '-')
+      .substring(0, 19);
+  final backup = Directory('.devicedata/backup-$stamp');
+  await backup.create(recursive: true);
+
+  for (final box in _boxes) {
+    final bytes = await _runBytes(
+        'adb', ['exec-out', 'run-as', _package, 'cat', '$_appDir/$box.hive']);
+    if (bytes.isEmpty) {
+      stdout.writeln('- $box.hive is empty on the phone, skipped');
+      continue;
+    }
+    await File('${_work.path}/$box.hive').writeAsBytes(bytes);
+    await File('${backup.path}/$box.hive').writeAsBytes(bytes);
+    stdout.writeln('v $box.hive  ${bytes.length} bytes');
+  }
+  stdout.writeln('\nWorking copy: ${_work.path}');
+  stdout.writeln('Backup:       ${backup.path}');
+}
+
+Future<void> _push() async {
+  _requireDevice();
+  if (!_work.existsSync()) _fail('Nothing to push. Run pull first.');
+
+  // The app holds these boxes open and writes them on its own schedule. Push
+  // underneath a running app and the next thing it saves wins.
+  await _run('adb', ['shell', 'am', 'force-stop', _package]);
+  stdout.writeln('- app stopped');
+
+  for (final box in _boxes) {
+    final file = File('${_work.path}/$box.hive');
+    if (!file.existsSync()) continue;
+    const staging = '/data/local/tmp';
+    await _run('adb', ['push', file.path, '$staging/$box.hive']);
+    await _run('adb',
+        ['shell', 'run-as', _package, 'cp', '$staging/$box.hive', '$_appDir/$box.hive']);
+    await _run('adb', ['shell', 'rm', '-f', '$staging/$box.hive']);
+    stdout.writeln('v $box.hive  ${file.lengthSync()} bytes');
+  }
+  stdout.writeln('\nPushed. The app is stopped — start it to see the change.');
+}
+
+void _requireDevice() {
+  final out = Process.runSync('adb', ['devices']).stdout.toString();
+  final devices = out
+      .split('\n')
+      .skip(1)
+      .where((l) => l.trim().endsWith('device'))
+      .toList();
+  if (devices.isEmpty) _fail('No device. Plug the phone in and allow debugging.');
+  if (devices.length > 1) {
+    _fail('More than one device attached; unplug the others.');
+  }
+}
+
+// ----------------------------------------------------------------- the data
+
+Future<Box<T>> _open<T>(String name) async {
+  Hive.init(_work.path);
+  if (!Hive.isAdapterRegistered(0)) {
+    Hive
+      ..registerAdapter(TransactionModelAdapter())
+      ..registerAdapter(AccountModelAdapter())
+      ..registerAdapter(CategoryModelAdapter())
+      ..registerAdapter(UserSettingsModelAdapter())
+      ..registerAdapter(LoanModelAdapter());
+  }
+  return Hive.openBox<T>(name);
+}
+
+Future<void> _show(String box) async {
+  _requireWorkingCopy();
+  switch (box) {
+    case 'loans':
+      final b = await _open<LoanModel>('loans');
+      _print([for (final l in b.values) _loanToJson(l)]);
+    case 'accounts':
+      final b = await _open<AccountModel>('accounts');
+      _print([for (final a in b.values) _accountToJson(a)]);
+    case 'categories':
+      final b = await _open<CategoryModel>('categories');
+      _print([for (final c in b.values) {'id': c.id, 'name': c.name, 'type': c.type}]);
+    case 'transactions_v2':
+      final b = await _open<TransactionModel>('transactions_v2');
+      _print({'count': b.length});
+    default:
+      _fail('No box called "$box". One of: ${_boxes.join(', ')}');
+  }
+}
+
+Future<void> _apply(String path) async {
+  _requireWorkingCopy();
+  final file = File(path);
+  if (!file.existsSync()) _fail('No such file: $path');
+  final root = jsonDecode(await file.readAsString());
+  if (root is! Map<String, dynamic>) _fail('The changes file must be an object.');
+
+  var touched = 0;
+
+  final loans = root['loans'];
+  if (loans is List) {
+    final box = await _open<LoanModel>('loans');
+    for (final raw in loans) {
+      if (raw is! Map<String, dynamic>) _fail('Each loan must be an object.');
+      final loan = _loanFromJson(raw);
+      final existed = box.containsKey(loan.id);
+      await box.put(loan.id, loan);
+      stdout.writeln(
+          '${existed ? '~' : '+'} loan ${loan.id}  ${loan.name} / ${loan.lender}');
+      touched++;
+    }
+    await box.flush();
+  }
+
+  final accounts = root['accounts'];
+  if (accounts is List) {
+    final box = await _open<AccountModel>('accounts');
+    for (final raw in accounts) {
+      if (raw is! Map<String, dynamic>) _fail('Each account must be an object.');
+      final id = raw['id'];
+      if (id is! String) _fail('An account patch needs its "id".');
+      final current = box.get(id);
+      if (current == null) _fail('No account with id "$id" on the phone.');
+      await box.put(id, _patchAccount(current, raw));
+      stdout.writeln('~ account $id  ${current.name}');
+      touched++;
+    }
+    await box.flush();
+  }
+
+  if (touched == 0) {
+    stdout.writeln('Nothing to do: no "loans" or "accounts" in $path.');
+  } else {
+    stdout.writeln('\n$touched record(s) changed in the working copy. '
+        'Run push to send them.');
+  }
+}
+
+void _requireWorkingCopy() {
+  if (!_work.existsSync()) _fail('No working copy. Run pull first.');
+}
+
+// ------------------------------------------------------------------ mapping
+
+Map<String, dynamic> _loanToJson(LoanModel l) => {
+      'id': l.id,
+      'name': l.name,
+      'lender': l.lender,
+      'principal': l.principal,
+      'annualInterestRate': l.annualInterestRate,
+      'emiAmount': l.emiAmount,
+      'tenureMonths': l.tenureMonths,
+      'startDate': _day(l.startDate),
+      'accountId': l.accountId,
+      'outstandingOverride': l.outstandingOverride,
+      'outstandingAsOf': l.outstandingAsOf == null ? null : _day(l.outstandingAsOf!),
+      'closed': l.closed,
+      'notes': l.notes,
+    };
+
+LoanModel _loanFromJson(Map<String, dynamic> j) {
+  String need(String key) {
+    final v = j[key];
+    if (v is! String || v.trim().isEmpty) _fail('Loan needs a "$key".');
+    return v.trim();
+  }
+
+  double number(String key, {double fallback = 0}) {
+    final v = j[key];
+    if (v == null) return fallback;
+    if (v is num) return v.toDouble();
+    _fail('"$key" must be a number, not ${v.runtimeType}.');
+  }
+
+  return LoanModel(
+    id: need('id'),
+    name: need('name'),
+    lender: (j['lender'] as String?)?.trim() ?? '',
+    principal: number('principal'),
+    annualInterestRate: number('annualInterestRate'),
+    emiAmount: number('emiAmount'),
+    tenureMonths: (j['tenureMonths'] as num?)?.toInt() ?? 0,
+    startDate: _date(j['startDate'], 'startDate'),
+    accountId: j['accountId'] as String?,
+    outstandingOverride:
+        j['outstandingOverride'] == null ? null : number('outstandingOverride'),
+    outstandingAsOf: j['outstandingAsOf'] == null
+        ? null
+        : _date(j['outstandingAsOf'], 'outstandingAsOf'),
+    closed: j['closed'] == true,
+    notes: j['notes'] as String?,
+  );
+}
+
+Map<String, dynamic> _accountToJson(AccountModel a) => {
+      'id': a.id,
+      'name': a.name,
+      'type': a.type,
+      'openingBalance': a.openingBalance,
+      'creditLimit': a.creditLimit,
+      'limitGroup': a.limitGroup,
+      'statementDay': a.statementDay,
+    };
+
+/// Only the fields named in [patch] move. Everything else on the account —
+/// above all its opening balance, which every displayed figure is derived
+/// from — is left exactly as the phone had it.
+AccountModel _patchAccount(AccountModel current, Map<String, dynamic> patch) {
+  var next = current;
+  if (patch.containsKey('name')) {
+    next = next.copyWith(name: (patch['name'] as String).trim());
+  }
+  if (patch.containsKey('creditLimit')) {
+    next = next.copyWith(creditLimit: (patch['creditLimit'] as num).toDouble());
+  }
+  if (patch.containsKey('openingBalance')) {
+    next = next.copyWith(
+        openingBalance: (patch['openingBalance'] as num).toDouble());
+  }
+  // These two are nullable, and null here means "clear it" rather than
+  // "leave it", which is why they do not go through copyWith.
+  if (patch.containsKey('limitGroup')) {
+    next = next.copyWithLimitGroup((patch['limitGroup'] as String?)?.trim());
+  }
+  if (patch.containsKey('statementDay')) {
+    next = next.copyWithStatementDay((patch['statementDay'] as num?)?.toInt());
+  }
+  return next;
+}
+
+String _day(DateTime d) => '${d.year.toString().padLeft(4, '0')}-'
+    '${d.month.toString().padLeft(2, '0')}-'
+    '${d.day.toString().padLeft(2, '0')}';
+
+DateTime _date(Object? value, String key) {
+  if (value is! String) _fail('"$key" must be a date like 2027-01-03.');
+  final parsed = DateTime.tryParse(value);
+  if (parsed == null) _fail('"$key" is not a date I can read: $value');
+  // Dates in this app are days, not instants; a stray time zone on one of
+  // them is how an instalment lands a day early.
+  return DateTime(parsed.year, parsed.month, parsed.day);
+}
+
+// ------------------------------------------------------------------ process
+
+void _print(Object? value) =>
+    stdout.writeln(const JsonEncoder.withIndent('  ').convert(value));
+
+Future<void> _run(String exe, List<String> args) async {
+  final r = await Process.run(exe, args);
+  if (r.exitCode != 0) {
+    _fail('$exe ${args.join(' ')}\n${r.stderr}'.trim());
+  }
+}
+
+Future<List<int>> _runBytes(String exe, List<String> args) async {
+  final r = await Process.run(exe, args, stdoutEncoding: null);
+  if (r.exitCode != 0) _fail('$exe ${args.join(' ')}\n${r.stderr}'.trim());
+  return r.stdout as List<int>;
+}
+
+class _ToolError implements Exception {
+  _ToolError(this.message);
+  final String message;
+}
+
+Never _fail(String message) => throw _ToolError(message);
