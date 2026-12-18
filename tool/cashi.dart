@@ -258,7 +258,20 @@ Future<void> _show(String box) async {
       _print([for (final a in b.values) _accountToJson(a)]);
     case 'categories':
       final b = await _open<CategoryModel>('categories');
-      _print([for (final c in b.values) {'id': c.id, 'name': c.name, 'type': c.type}]);
+      _print([for (final c in b.values) _categoryToJson(c)]);
+    case 'user_settings':
+      final b = await _open<UserSettingsModel>('user_settings');
+      _print([
+        for (final s in b.values)
+          {
+            'id': s.id,
+            'accountHolderName': s.accountHolderName,
+            'baseBankAccountId': s.baseBankAccountId,
+            'localAiBackend': s.localAiBackend,
+            'serviceChargeRate': s.serviceChargeRate,
+            // Deliberately not printed: the API key.
+          }
+      ]);
     case 'transactions_v2':
       final b = await _open<TransactionModel>('transactions_v2');
       _print({'count': b.length});
@@ -307,8 +320,47 @@ Future<void> _apply(String path) async {
     await box.flush();
   }
 
+  final categories = root['categories'];
+  if (categories is List) {
+    final box = await _open<CategoryModel>('categories');
+    for (final raw in categories) {
+      if (raw is! Map<String, dynamic>) {
+        _fail('Each category must be an object.');
+      }
+      final id = raw['id'];
+      if (id is! String) _fail('A category patch needs its "id".');
+      final current = box.get(id);
+      if (current == null) _fail('No category with id "$id" on the phone.');
+      final next = _patchCategory(current, raw);
+      await box.put(id, next);
+      stdout.writeln('~ category $id  ${current.name.trim()} -> '
+          '${next.name}${_categoryNote(next)}');
+      touched++;
+    }
+    await box.flush();
+  }
+
+  final settings = root['settings'];
+  if (settings is Map<String, dynamic>) {
+    final box = await _open<UserSettingsModel>('user_settings');
+    final current = box.get('settings');
+    if (current == null) _fail('No settings record on the phone.');
+    var next = current;
+    if (settings.containsKey('serviceChargeRate')) {
+      final rate = (settings['serviceChargeRate'] as num?)?.toDouble();
+      next = next.copyWith(
+          serviceChargeRate: rate, clearServiceChargeRate: rate == null);
+    }
+    await box.put('settings', next);
+    stdout.writeln('~ settings  charge rate -> '
+        '${next.serviceChargeRate ?? 'none'}');
+    await box.flush();
+    touched++;
+  }
+
   if (touched == 0) {
-    stdout.writeln('Nothing to do: no "loans" or "accounts" in $path.');
+    stdout.writeln('Nothing to do: no "loans", "accounts", "categories" or '
+        '"settings" in $path.');
   } else {
     stdout.writeln('\n$touched record(s) changed in the working copy. '
         'Run push to send them.');
@@ -380,6 +432,42 @@ Map<String, dynamic> _accountToJson(AccountModel a) => {
       'limitGroup': a.limitGroup,
       'statementDay': a.statementDay,
     };
+
+Map<String, dynamic> _categoryToJson(CategoryModel c) => {
+      'id': c.id,
+      'name': c.name,
+      'type': c.type,
+      'isPassThrough': c.isPassThrough,
+      'isServiceCharge': c.isServiceCharge,
+    };
+
+/// A short tail for the log line, so a run that quietly changes how a
+/// category's money is counted says so on screen.
+String _categoryNote(CategoryModel c) {
+  if (c.isServiceCharge) return '  [charges for handling]';
+  if (c.isPassThrough) return '  [only passes through]';
+  return '';
+}
+
+/// Only the fields named in [patch] move, the same way accounts are patched:
+/// a category carries a colour and an icon the user chose, and a rename should
+/// not quietly reset either.
+CategoryModel _patchCategory(CategoryModel current, Map<String, dynamic> patch) {
+  var next = current;
+  if (patch.containsKey('name')) {
+    next = next.copyWith(name: (patch['name'] as String).trim());
+  }
+  if (patch.containsKey('type')) {
+    next = next.copyWith(type: (patch['type'] as String).trim());
+  }
+  if (patch.containsKey('isPassThrough')) {
+    next = next.copyWith(isPassThrough: patch['isPassThrough'] as bool);
+  }
+  if (patch.containsKey('isServiceCharge')) {
+    next = next.copyWith(isServiceCharge: patch['isServiceCharge'] as bool);
+  }
+  return next;
+}
 
 /// Only the fields named in [patch] move. Everything else on the account —
 /// above all its opening balance, which every displayed figure is derived
