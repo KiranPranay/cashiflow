@@ -68,7 +68,7 @@ Future<void> main(List<String> args) async {
       case 'pull':
         await _pull(keepRunning: args.contains('--keep-running'));
       case 'show':
-        await _show(args.length > 1 ? args[1] : 'loans');
+        await _show(args.skip(1).toList());
       case 'apply':
         if (args.length < 2) _fail('apply needs a JSON file.');
         await _apply(args[1]);
@@ -96,6 +96,9 @@ Cashi Flow, from the terminal.
       --keep-running      leave the app up; for a read-only look, never
                           before a push
   show <box>              print a box as JSON; default "loans"
+      --find <text>       only rows whose title, note or bank text contains
+                          it, case ignored; transactions_v2 only
+      --limit <n>          stop after n rows; transactions_v2 only
   apply <file.json>       upsert loans and patch accounts in the local copy
   push                    stop the app, copy the boxes back, leave it stopped
       --force             push even though the phone changed since the pull,
@@ -247,8 +250,9 @@ Future<Box<T>> _open<T>(String name) async {
   return Hive.openBox<T>(name);
 }
 
-Future<void> _show(String box) async {
+Future<void> _show(List<String> args) async {
   _requireWorkingCopy();
+  final box = args.isEmpty || args.first.startsWith('--') ? 'loans' : args.first;
   switch (box) {
     case 'loans':
       final b = await _open<LoanModel>('loans');
@@ -274,7 +278,25 @@ Future<void> _show(String box) async {
       ]);
     case 'transactions_v2':
       final b = await _open<TransactionModel>('transactions_v2');
-      _print({'count': b.length});
+      final find = _option(args, '--find')?.toLowerCase();
+      final limit = int.tryParse(_option(args, '--limit') ?? '');
+      if (find == null && limit == null) {
+        // The whole box is 1,300-odd rows of somebody's spending; printing it
+        // unasked buries whatever you came to look at. Narrow it first.
+        _print({'count': b.length, 'hint': 'pass --find <text> or --limit <n>'});
+        return;
+      }
+      final rows = [
+        for (final t in b.values)
+          if (find == null || _mentions(t, find)) t
+      ]..sort((a, c) => a.timestamp.compareTo(c.timestamp));
+      _print({
+        'matched': rows.length,
+        'transactions': [
+          for (final t in limit == null ? rows : rows.take(limit))
+            _transactionToJson(t)
+        ],
+      });
     default:
       _fail('No box called "$box". One of: ${_boxes.join(', ')}');
   }
@@ -525,6 +547,35 @@ String _freeCategoryId(Box<CategoryModel> box) {
   }
   return n.toString();
 }
+
+/// The value after `name` on the command line, or null when it is absent.
+String? _option(List<String> args, String name) {
+  final at = args.indexOf(name);
+  if (at < 0) return null;
+  if (at + 1 >= args.length) _fail('$name needs a value.');
+  return args[at + 1];
+}
+
+/// Everything a row says about itself, searched together: the bank's own words
+/// live in two or three different fields depending on how the row arrived.
+bool _mentions(TransactionModel t, String needle) => [
+      t.title,
+      t.description,
+      t.rawNotificationText,
+    ].any((s) => s != null && s.toLowerCase().contains(needle));
+
+Map<String, dynamic> _transactionToJson(TransactionModel t) => {
+      'id': t.id,
+      'date': t.timestamp.toIso8601String().substring(0, 10),
+      'amount': t.amount,
+      'type': t.type,
+      'status': t.status,
+      'title': t.title,
+      'description': t.description,
+      'accountId': t.accountId,
+      'categoryId': t.categoryId,
+      'isSelfTransfer': t.isSelfTransfer,
+    };
 
 Map<String, dynamic> _categoryToJson(CategoryModel c) => {
       'id': c.id,
