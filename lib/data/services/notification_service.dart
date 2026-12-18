@@ -19,6 +19,7 @@ import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/domain/providers/last_scan_provider.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
 import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
+import 'package:cashi_flow/domain/reversals.dart';
 import 'package:cashi_flow/domain/review_reasons.dart'
     show kUnknownAccountId, kUnknownCategoryId;
 import 'package:cashi_flow/domain/transfer_pairing.dart';
@@ -418,6 +419,19 @@ class NotificationService {
       return true;
     }
 
+    // Failing that, see whether it undoes a charge already recorded on the
+    // same account: a timed-out card reader or a cancelled ride is announced
+    // twice, and counted twice unless the pair is recognised.
+    final reversal = await _reversalOf(
+      leg: ReversalLeg(
+        amount: amount,
+        type: type,
+        accountId: resolvedAccount.id,
+        timestamp: timestamp,
+        reference: reference,
+      ),
+    );
+
     final resolvedCategory = category ?? await _getOrCreateUnknownCategory();
 
     // A capture only skips the review inbox when everything about it is known
@@ -447,10 +461,13 @@ class NotificationService {
       accountId: resolvedAccount.id,
       categoryId: resolvedCategory.id,
       referenceNumber: reference,
-      description: null,
-      status: fullyResolved ? 'success' : 'needs_review',
+      description: reversal == null ? null : kReversalNote,
+      // A recognised reversal is settled business: both lines are real, and
+      // together they move nothing. Sending it to the inbox would ask the user
+      // to confirm money that never left.
+      status: fullyResolved || reversal != null ? 'success' : 'needs_review',
       rawNotificationText: '$rawTitle : $rawText',
-      isSelfTransfer: isSelfTransfer,
+      isSelfTransfer: isSelfTransfer || reversal != null,
       categoryGuessed: suggestion.needsConfirming,
       screeningNote: c.note,
     );
@@ -513,6 +530,41 @@ class NotificationService {
     print('Paired ${leg.amount.toStringAsFixed(2)} into one transfer '
         '(${pair.evidence.name}).');
     return true;
+  }
+
+  /// Marks the charge this capture undoes, and returns it.
+  ///
+  /// Which rows belong together is decided by [findReversal], where the
+  /// reasoning is set out and tested. All this does is write the result: the
+  /// earlier row stops counting as a payment, and the caller stops the new one
+  /// counting as income.
+  ///
+  /// Only an unambiguous match is acted on. A pair matched on the amount alone
+  /// is also what a refund for something genuinely bought looks like, and
+  /// silently hiding that would lose both a real payment and the real money
+  /// coming back; those are left to the review inbox.
+  ///
+  /// Neither balance moves either way. The charge still takes the money off
+  /// the account and the credit still puts it back, because a balance is
+  /// derived from the amount and the direction alone and never reads this
+  /// mark. Only spending and earnings change.
+  Future<Reversal?> _reversalOf({required ReversalLeg leg}) async {
+    final found = findReversal(
+      leg: leg,
+      ledger: await _repo.getAllTransactions(),
+    );
+    if (found == null || !found.canFileWithoutChecking) return null;
+
+    final original = found.original;
+    if (!original.isSelfTransfer) {
+      await _repo.updateTransaction(original.copyWith(
+        isSelfTransfer: true,
+        description: kReversalNote,
+      ));
+    }
+    print('Reversal: ${leg.amount.toStringAsFixed(2)} put back on '
+        '${leg.accountId}; neither line now counts.');
+    return found;
   }
 
   static String? _firstNonEmpty(String? a, String? b) {

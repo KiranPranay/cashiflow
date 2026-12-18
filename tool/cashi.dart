@@ -38,6 +38,7 @@ import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/loan_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
+import 'package:cashi_flow/domain/reversals.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
 
 const _package = 'com.weberq.cashiflow';
@@ -69,6 +70,8 @@ Future<void> main(List<String> args) async {
         await _pull(keepRunning: args.contains('--keep-running'));
       case 'show':
         await _show(args.skip(1).toList());
+      case 'reversals':
+        await _reversals(fix: args.contains('--fix'));
       case 'apply':
         if (args.length < 2) _fail('apply needs a JSON file.');
         await _apply(args[1]);
@@ -99,6 +102,8 @@ Cashi Flow, from the terminal.
       --find <text>       only rows whose title, note or bank text contains
                           it, case ignored; transactions_v2 only
       --limit <n>          stop after n rows; transactions_v2 only
+  reversals               list charges the merchant put straight back
+      --fix               mark both lines so neither counts
   apply <file.json>       upsert loans and patch accounts in the local copy
   push                    stop the app, copy the boxes back, leave it stopped
       --force             push even though the phone changed since the pull,
@@ -300,6 +305,49 @@ Future<void> _show(List<String> args) async {
     default:
       _fail('No box called "$box". One of: ${_boxes.join(', ')}');
   }
+}
+
+/// Lists, and with --fix marks, charges that were put straight back.
+///
+/// The capture path catches these as the notification arrives. This is for
+/// rows recorded before it did, and for statement imports, which land all at
+/// once rather than one notification at a time.
+///
+/// Only pairs sharing a reference number are offered. A match on the amount
+/// alone is also what a same-day refund looks like, and hiding one of those
+/// would lose both a real payment and the real money coming back.
+Future<void> _reversals({required bool fix}) async {
+  _requireWorkingCopy();
+  final box = await _open<TransactionModel>('transactions_v2');
+  final pairs = reversalsIn(box.values);
+
+  if (pairs.isEmpty) {
+    stdout.writeln('No charge-and-reversal pairs left to mark.');
+    return;
+  }
+
+  var marked = 0;
+  for (final pair in pairs) {
+    final done = pair.charge.isSelfTransfer && pair.credit.isSelfTransfer;
+    stdout.writeln('${done ? ' ' : fix ? '~' : '+'} '
+        '${_day(pair.charge.timestamp)} '
+        '${pair.charge.amount.toStringAsFixed(2)} '
+        '${pair.charge.title}'
+        '${done ? '  [already marked]' : ''}');
+    if (!fix || done) continue;
+    for (final row in [pair.charge, pair.credit]) {
+      await box.put(
+        row.id,
+        row.copyWith(isSelfTransfer: true, description: kReversalNote),
+      );
+    }
+    marked++;
+  }
+
+  stdout.writeln('');
+  stdout.writeln(fix
+      ? '$marked pair(s) marked in the working copy. Run push to send them.'
+      : '${pairs.length} pair(s) found. Run with --fix to mark them.');
 }
 
 Future<void> _apply(String path) async {
