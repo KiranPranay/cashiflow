@@ -263,4 +263,188 @@ void main() {
       expect(effectiveRate(charged: 500, handled: 0), isNull);
     });
   });
+
+  group('arrangements, one by one', () {
+    // Three routes, which is what a real ledger looks like: a handler who
+    // bills a fee, a shop that deducts it before sending the money back, and
+    // a smaller version of the same at a different rate.
+    final cats = [
+      CategoryModel(
+          id: 'rot-in',
+          name: 'Card rotation in',
+          type: 'Income',
+          isPassThrough: true,
+          handlingGroup: 'Card rotation'),
+      CategoryModel(
+          id: 'rot-out',
+          name: 'Card rotation out',
+          type: 'Expense',
+          isPassThrough: true,
+          handlingGroup: 'Card rotation'),
+      CategoryModel(
+          id: 'rot-fee',
+          name: 'Card rotation charges',
+          type: 'Expense',
+          isServiceCharge: true,
+          handlingGroup: 'Card rotation',
+          expectedRate: 2),
+      CategoryModel(
+          id: 'shop-out',
+          name: 'Swiped at the shop',
+          type: 'Expense',
+          isPassThrough: true,
+          handlingGroup: 'Shop swipes',
+          expectedRate: 2.01),
+      CategoryModel(
+          id: 'shop-in',
+          name: 'Sent back',
+          type: 'Income',
+          isPassThrough: true,
+          handlingGroup: 'Shop swipes'),
+      CategoryModel(id: 'food', name: 'Food', type: 'Expense'),
+    ];
+
+    final from = DateTime(2026, 12);
+    final to = DateTime(2027);
+
+    List<HandlingGroup> run(List<TransactionModel> txs) =>
+        handlingBetween(txs, cats, from: from, to: to);
+
+    test('keeps the routes apart instead of pooling them', () {
+      final rows = run([
+        _tx(
+            amount: 118887,
+            at: DateTime(2026, 12, 10),
+            type: 'Income',
+            categoryId: 'rot-in'),
+        _tx(amount: 118887, at: DateTime(2026, 12, 10), categoryId: 'rot-out'),
+        _tx(amount: 2377, at: DateTime(2026, 12, 10), categoryId: 'rot-fee'),
+        _tx(amount: 22000, at: DateTime(2026, 12, 3), categoryId: 'shop-out'),
+        _tx(
+            amount: 21558,
+            at: DateTime(2026, 12, 5),
+            type: 'Income',
+            categoryId: 'shop-in'),
+      ]);
+      expect(rows.map((g) => g.name), ['Card rotation', 'Shop swipes']);
+    });
+
+    test('a billed fee is taken as it stands', () {
+      final rows = run([
+        _tx(
+            amount: 118887,
+            at: DateTime(2026, 12, 10),
+            type: 'Income',
+            categoryId: 'rot-in'),
+        _tx(amount: 118887, at: DateTime(2026, 12, 10), categoryId: 'rot-out'),
+        _tx(amount: 2377, at: DateTime(2026, 12, 10), categoryId: 'rot-fee'),
+      ]);
+      final g = rows.single;
+      expect(g.cost, 2377);
+      expect(g.feeWasDeducted, isFalse);
+      expect(g.rate, closeTo(2.0, 0.01));
+      expect(g.stillToComeBack, 0);
+    });
+
+    test('a fee deducted first is found in the gap, at the agreed rate', () {
+      // ₹22,000 swiped, ₹21,558 returned. No payment anywhere says ₹442.
+      final rows = run([
+        _tx(amount: 22000, at: DateTime(2026, 12, 3), categoryId: 'shop-out'),
+        _tx(
+            amount: 21558,
+            at: DateTime(2026, 12, 5),
+            type: 'Income',
+            categoryId: 'shop-in'),
+      ]);
+      final g = rows.single;
+      expect(g.gross, 22000);
+      expect(g.keptBack, 442);
+      expect(g.cost, closeTo(442.2, 0.01));
+      expect(g.feeWasDeducted, isTrue);
+      expect(g.rate, closeTo(2.01, 0.01));
+    });
+
+    test('money out on a cycle that has not closed is owed, not spent', () {
+      // The whole point of preferring the agreed rate to the gap: half a
+      // cycle would otherwise report ₹22,000 swiped as ₹22,000 burned.
+      final rows = run([
+        _tx(amount: 22000, at: DateTime(2026, 12, 3), categoryId: 'shop-out'),
+      ]);
+      final g = rows.single;
+      expect(g.cost, closeTo(442.2, 0.01));
+      expect(g.stillToComeBack, closeTo(21557.8, 0.01));
+    });
+
+    test('without a rate, and nothing billed, the gap is all there is', () {
+      final plain = [
+        CategoryModel(
+            id: 'x', name: 'Out', type: 'Expense', isPassThrough: true),
+        CategoryModel(
+            id: 'y', name: 'In', type: 'Income', isPassThrough: true),
+      ];
+      final rows = handlingBetween([
+        _tx(amount: 1000, at: DateTime(2026, 12, 3), categoryId: 'x'),
+        _tx(
+            amount: 990,
+            at: DateTime(2026, 12, 4),
+            type: 'Income',
+            categoryId: 'y'),
+      ], plain, from: from, to: to);
+      expect(rows.single.name, kUnnamedArrangement);
+      expect(rows.single.cost, 10);
+    });
+
+    test('an app-wide rate stands in for an arrangement that names none', () {
+      final plain = [
+        CategoryModel(
+            id: 'x',
+            name: 'Out',
+            type: 'Expense',
+            isPassThrough: true,
+            handlingGroup: 'Milestone swipes'),
+      ];
+      final rows = handlingBetween(
+          [_tx(amount: 2000, at: DateTime(2026, 12, 3), categoryId: 'x')],
+          plain,
+          from: from,
+          to: to,
+          fallbackRate: 0.4);
+      expect(rows.single.cost, closeTo(8, 0.01));
+    });
+
+    test('a transfer filed under charges does not invent a cost', () {
+      // A card payment that landed in the charges category is a filing slip,
+      // not a fee, and reading it as one would overstate what was paid.
+      final rows = run([
+        _tx(
+            amount: 118887,
+            at: DateTime(2026, 12, 10),
+            type: 'Income',
+            categoryId: 'rot-in'),
+        _tx(
+            amount: 80,
+            at: DateTime(2026, 12, 17),
+            type: 'Transfer',
+            categoryId: 'rot-fee'),
+      ]);
+      expect(rows.single.chargedSeparately, 0);
+    });
+
+    test('nothing marked means nothing reported', () {
+      expect(
+          handlingBetween(
+              [_tx(amount: 500, at: DateTime(2026, 12, 3), categoryId: 'food')],
+              cats,
+              from: from,
+              to: to),
+          isEmpty);
+    });
+
+    test('a window keeps its own months to itself', () {
+      final rows = run([
+        _tx(amount: 22000, at: DateTime(2026, 11, 3), categoryId: 'shop-out'),
+      ]);
+      expect(rows, isEmpty);
+    });
+  });
 }

@@ -109,12 +109,16 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
       accounts: accounts,
       now: asAt,
       trendMonths: _kTrendMonths,
+      fallbackChargeRate: agreedRate,
     );
     final overview = profile.overview;
 
+    // A month that only moved money for somebody else is not an empty one:
+    // there is a real arrangement to report, and saying "nothing to show"
+    // over a lakh of movement would be plainly wrong.
     final nothingEver =
         profile.trend.every((m) => m.spent == 0 && m.earned == 0);
-    if (nothingEver && overview.awaitingReview == 0) {
+    if (nothingEver && overview.awaitingReview == 0 && profile.handling.isEmpty) {
       return const _Message(
         icon: Icons.insights_outlined,
         title: 'Nothing to show yet',
@@ -146,8 +150,8 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
           _PaceCard(overview: overview),
         _TrendCard(months: profile.trend, highlight: profile.trend.length - 1),
         _FlowCard(overview: overview),
-        if (overview.hasPassThrough)
-          _HandlingCard(overview: overview, agreedRate: agreedRate),
+        if (profile.handling.isNotEmpty)
+          _HandlingCard(groups: profile.handling),
         if (profile.categories.isNotEmpty)
           _CategoryCard(rows: profile.categories),
         if (profile.payees.isNotEmpty) _PayeeCard(rows: profile.payees),
@@ -1004,7 +1008,8 @@ class _FlowCard extends StatelessWidget {
 
 // ────────────────────── money that only passed through ──────────────────────
 
-/// What was handled this month and what the handling cost.
+/// What was handled this month, arrangement by arrangement, and what each one
+/// cost.
 ///
 /// Shown only when the user has marked a category as pass-through, which is
 /// the only way the app can know any of this. Sitting directly under the in /
@@ -1012,17 +1017,18 @@ class _FlowCard extends StatelessWidget {
 /// ledger because of what this one holds, and somebody comparing the two
 /// deserves the explanation in the next breath rather than nowhere at all.
 class _HandlingCard extends StatelessWidget {
-  const _HandlingCard({required this.overview, this.agreedRate});
+  const _HandlingCard({required this.groups});
 
-  final MonthOverview overview;
-
-  /// The rate the user says was agreed, for comparison. Null when unset.
-  final double? agreedRate;
+  final List<HandlingGroup> groups;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final rate = overview.chargeRate;
+    final cost = groups.fold<double>(0, (sum, g) => sum + g.cost);
+    final movedIn = groups.fold<double>(0, (sum, g) => sum + g.handledIn);
+    final movedOut = groups.fold<double>(0, (sum, g) => sum + g.handledOut);
+    // One arrangement needs no breakdown: the totals above it already are it.
+    final breakdown = groups.length > 1;
 
     return Card(
       child: Padding(
@@ -1046,14 +1052,14 @@ class _HandlingCard extends StatelessWidget {
                 Expanded(
                   child: _Figure(
                     label: 'Came in',
-                    value: formatMoney(overview.handledIn, withPaise: false),
+                    value: formatMoney(movedIn, withPaise: false),
                     colour: scheme.onSurfaceVariant,
                   ),
                 ),
                 Expanded(
                   child: _Figure(
                     label: 'Went back out',
-                    value: formatMoney(overview.handledOut, withPaise: false),
+                    value: formatMoney(movedOut, withPaise: false),
                     colour: scheme.onSurfaceVariant,
                   ),
                 ),
@@ -1067,28 +1073,42 @@ class _HandlingCard extends StatelessWidget {
                     style:
                         TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
                 Text(
-                  formatMoney(overview.serviceCharges, withPaise: false),
+                  formatMoney(cost, withPaise: false),
                   style: TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w800,
-                    color: overview.serviceCharges > 0
-                        ? scheme.error
-                        : scheme.onSurface,
+                    color: cost > 0 ? scheme.error : scheme.onSurface,
                   ),
                 ),
               ],
             ),
-            const SizedBox(height: 8),
+            if (!breakdown) ...[
+              const SizedBox(height: 8),
+              Text(
+                _oneLine(groups.single),
+                style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+              ),
+              // Money out on a cycle that has not closed is owed back, not
+              // spent. Saying so is the difference between a figure the user
+              // can act on and one that looks like a loss.
+              if (groups.single.stillToComeBack > 0) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '${formatMoney(groups.single.stillToComeBack, withPaise: false)}'
+                  ' has not come back yet.',
+                  style:
+                      TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+                ),
+              ],
+            ],
+            if (breakdown)
+              for (final g in groups) ...[
+                const SizedBox(height: 16),
+                _ArrangementRow(group: g),
+              ],
+            const SizedBox(height: 14),
             Text(
-              _costLine(rate),
-              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              'The sums above are left out of what you spent and earned — the '
-              'money passed through your accounts without being yours. The '
-              'charge is not: that is a real cost, and it is counted in what '
-              'went out.',
+              _footnote(groups),
               style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
             ),
           ],
@@ -1097,29 +1117,100 @@ class _HandlingCard extends StatelessWidget {
     );
   }
 
-  /// The sentence under the charge. Says what was actually paid against what
-  /// was agreed, because a fee quietly going up is the thing worth catching.
-  String _costLine(double? rate) {
-    if (overview.serviceCharges <= 0) {
-      return 'Nothing charged this month. Anything you are billed for handling '
-          'this money shows here once it is filed under a charges category.';
+  /// The sentence under a single arrangement's cost.
+  String _oneLine(HandlingGroup g) {
+    if (g.cost <= 0) {
+      return 'Nothing charged this month. A fee you are billed shows here '
+          'once it is filed under a charges category; one taken out before '
+          'the money came back shows once you set the rate.';
     }
-    if (rate == null) {
-      return 'No handled money came in this month to work a rate out against.';
-    }
-    final shown = '${rate.toStringAsFixed(2)}% of what came in';
-    if (agreedRate == null) return 'That works out at $shown.';
-    final gap = rate - agreedRate!;
+    final rate = g.rate;
+    if (rate == null) return 'No sum came through to work a rate out against.';
+    final shown = '${rate.toStringAsFixed(2)}% of what moved';
+    final expected = g.expectedRate;
+    if (expected == null) return 'That works out at $shown.';
+    final gap = rate - expected;
+    final agreed = _pct(expected);
     if (gap.abs() < 0.05) {
-      return 'That works out at $shown, which is the '
-          '${agreedRate!.toStringAsFixed(agreedRate! % 1 == 0 ? 0 : 2)}% you '
-          'expect.';
+      return 'That works out at $shown, which is the $agreed you expect.';
     }
-    final agreed =
-        '${agreedRate!.toStringAsFixed(agreedRate! % 1 == 0 ? 0 : 2)}%';
     return gap > 0
         ? 'That works out at $shown — above the $agreed you expect.'
         : 'That works out at $shown — under the $agreed you expect.';
+  }
+
+  /// The closing note, which depends on how the fees were taken.
+  String _footnote(List<HandlingGroup> groups) {
+    final any = groups.any((g) => g.feeWasDeducted);
+    final all = groups.every((g) => g.feeWasDeducted);
+    final base = 'The sums above are left out of what you spent and earned — '
+        'the money passed through your accounts without being yours. ';
+    if (all) {
+      return '${base}The cost is not in those figures either: it was taken '
+          'out before the money came back, so there is no payment to count. '
+          'Your balances feel it all the same.';
+    }
+    if (any) {
+      return '${base}A fee you were billed for is counted in what went out. '
+          'One taken out before the money came back is not, because there is '
+          'no payment to count — your balances feel it all the same.';
+    }
+    return '${base}The charge is not: that is a real cost, and it is counted '
+        'in what went out.';
+  }
+
+  static String _pct(double v) =>
+      '${v.toStringAsFixed(v % 1 == 0 ? 0 : 2)}%';
+}
+
+/// One arrangement's line in the breakdown.
+class _ArrangementRow extends StatelessWidget {
+  const _ArrangementRow({required this.group});
+
+  final HandlingGroup group;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final rate = group.rate;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Text(group.name,
+                  style: const TextStyle(
+                      fontSize: 14, fontWeight: FontWeight.w700)),
+            ),
+            Text(
+              formatMoney(group.cost, withPaise: false),
+              style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: scheme.error),
+            ),
+          ],
+        ),
+        const SizedBox(height: 2),
+        Text(
+          '${formatMoney(group.gross, withPaise: false)} moved'
+          '${rate == null ? '' : ' · ${rate.toStringAsFixed(2)}%'}'
+          '${group.feeWasDeducted ? ' · taken out before it came back' : ''}',
+          style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+        ),
+        if (group.stillToComeBack > 0) ...[
+          const SizedBox(height: 2),
+          Text(
+            '${formatMoney(group.stillToComeBack, withPaise: false)} has not '
+            'come back yet',
+            style: TextStyle(fontSize: 11.5, color: scheme.onSurfaceVariant),
+          ),
+        ],
+      ],
+    );
   }
 }
 

@@ -36,6 +36,23 @@ class CategoryModel extends HiveObject {
   @HiveField(6, defaultValue: false)
   final bool isServiceCharge;
 
+  /// Which arrangement this category belongs to, when there is more than one.
+  ///
+  /// Somebody who moves money this way usually has several routes running at
+  /// once, each with its own counterparty and its own rate. Pooling them gives
+  /// a figure that describes none of them. Categories sharing a name here are
+  /// reported together; those without one fall into a single unnamed pool.
+  @HiveField(7)
+  final String? handlingGroup;
+
+  /// The rate that was agreed for this arrangement, as a percentage.
+  ///
+  /// Two jobs. It is the measure a charge is checked against, and where the
+  /// fee is deducted before the money comes back — so there is no payment to
+  /// record anywhere — it is the only way the cost can be known at all.
+  @HiveField(8)
+  final double? expectedRate;
+
   CategoryModel({
     required this.id,
     required this.name,
@@ -44,7 +61,31 @@ class CategoryModel extends HiveObject {
     this.iconName = 'category',
     this.isPassThrough = false,
     this.isServiceCharge = false,
+    this.handlingGroup,
+    this.expectedRate,
   });
+
+  /// Sets — or with null clears — the arrangement and its rate.
+  ///
+  /// [copyWith] reads null as "leave it alone", so without this a rate typed
+  /// by mistake could never be taken back out again.
+  CategoryModel withHandling({
+    required bool passesThrough,
+    required bool holdsCharges,
+    required String? group,
+    required double? rate,
+  }) =>
+      CategoryModel(
+        id: id,
+        name: name,
+        type: type,
+        colorHex: colorHex,
+        iconName: iconName,
+        isPassThrough: passesThrough,
+        isServiceCharge: holdsCharges,
+        handlingGroup: (passesThrough || holdsCharges) ? group : null,
+        expectedRate: (passesThrough || holdsCharges) ? rate : null,
+      );
 
   CategoryModel copyWith({
     String? id,
@@ -54,6 +95,8 @@ class CategoryModel extends HiveObject {
     String? iconName,
     bool? isPassThrough,
     bool? isServiceCharge,
+    String? handlingGroup,
+    double? expectedRate,
   }) {
     return CategoryModel(
       id: id ?? this.id,
@@ -63,6 +106,8 @@ class CategoryModel extends HiveObject {
       iconName: iconName ?? this.iconName,
       isPassThrough: isPassThrough ?? this.isPassThrough,
       isServiceCharge: isServiceCharge ?? this.isServiceCharge,
+      handlingGroup: handlingGroup ?? this.handlingGroup,
+      expectedRate: expectedRate ?? this.expectedRate,
     );
   }
 }

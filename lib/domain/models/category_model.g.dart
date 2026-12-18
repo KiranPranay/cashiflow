@@ -24,13 +24,15 @@ class CategoryModelAdapter extends TypeAdapter<CategoryModel> {
       iconName: fields[4] as String,
       isPassThrough: fields[5] == null ? false : fields[5] as bool,
       isServiceCharge: fields[6] == null ? false : fields[6] as bool,
+      handlingGroup: fields[7] as String?,
+      expectedRate: fields[8] as double?,
     );
   }
 
   @override
   void write(BinaryWriter writer, CategoryModel obj) {
     writer
-      ..writeByte(7)
+      ..writeByte(9)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -44,7 +46,11 @@ class CategoryModelAdapter extends TypeAdapter<CategoryModel> {
       ..writeByte(5)
       ..write(obj.isPassThrough)
       ..writeByte(6)
-      ..write(obj.isServiceCharge);
+      ..write(obj.isServiceCharge)
+      ..writeByte(7)
+      ..write(obj.handlingGroup)
+      ..writeByte(8)
+      ..write(obj.expectedRate);
   }
 
   @override

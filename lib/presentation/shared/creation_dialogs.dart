@@ -153,13 +153,19 @@ Future<void> showEditCategoryDialog(
   CategoryModel category,
 ) async {
   final nameCtrl = TextEditingController(text: category.name.trim());
+  final groupCtrl =
+      TextEditingController(text: category.handlingGroup?.trim() ?? '');
   final rateCtrl = TextEditingController();
   String type = category.type;
   var passesThrough = category.isPassThrough;
   var holdsCharges = category.isServiceCharge;
 
-  final agreed = validServiceChargeRate(
-      ref.read(userSettingsStreamProvider).value?.serviceChargeRate);
+  // The category's own rate if it has one, otherwise the app-wide figure as a
+  // starting point — most people have one arrangement and the same rate twice
+  // is a pointless thing to type.
+  final agreed = validServiceChargeRate(category.expectedRate) ??
+      validServiceChargeRate(
+          ref.read(userSettingsStreamProvider).value?.serviceChargeRate);
   if (agreed != null) {
     rateCtrl.text = agreed % 1 == 0
         ? agreed.toStringAsFixed(0)
@@ -230,7 +236,19 @@ Future<void> showEditCategoryDialog(
                   style: TextStyle(fontSize: 11.5),
                 ),
               ),
-              if (holdsCharges) ...[
+              if (passesThrough || holdsCharges) ...[
+                const SizedBox(height: 8),
+                TextField(
+                  controller: groupCtrl,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    labelText: 'Which arrangement',
+                    helperText: 'Give each route its own name and they are '
+                        'reported separately. Categories sharing a name are '
+                        'reported together.',
+                    helperMaxLines: 3,
+                  ),
+                ),
                 const SizedBox(height: 8),
                 TextField(
                   controller: rateCtrl,
@@ -238,9 +256,10 @@ Future<void> showEditCategoryDialog(
                       const TextInputType.numberWithOptions(decimal: true),
                   decoration: const InputDecoration(
                     labelText: 'Rate you expect (%)',
-                    helperText: 'Only used to check what you were actually '
-                        'charged. Leave it empty if there is no set rate.',
-                    helperMaxLines: 3,
+                    helperText: 'Checks what you were actually charged. Where '
+                        'the fee is taken out before the money comes back, '
+                        'this is the only way the cost can be known.',
+                    helperMaxLines: 4,
                   ),
                 ),
               ],
@@ -263,25 +282,17 @@ Future<void> showEditCategoryDialog(
   final name = nameCtrl.text.trim();
   if (name.isEmpty) return;
 
-  await ref.read(categoryRepositoryProvider).updateCategory(category.copyWith(
-        name: name,
-        type: type,
-        isPassThrough: passesThrough,
-        isServiceCharge: holdsCharges,
-      ));
+  final group = groupCtrl.text.trim();
+  final rate = validServiceChargeRate(double.tryParse(rateCtrl.text.trim()));
 
-  if (holdsCharges) {
-    final rate = validServiceChargeRate(double.tryParse(rateCtrl.text.trim()));
-    final settings = ref.read(userSettingsStreamProvider).value;
-    if (settings != null && rate != agreed) {
-      await ref.read(userSettingsRepositoryProvider).saveSettings(
-            settings.copyWith(
-              serviceChargeRate: rate,
-              clearServiceChargeRate: rate == null,
+  await ref.read(categoryRepositoryProvider).updateCategory(
+        category.copyWith(name: name, type: type).withHandling(
+              passesThrough: passesThrough,
+              holdsCharges: holdsCharges,
+              group: group.isEmpty ? null : group,
+              rate: rate,
             ),
-          );
-    }
-  }
+      );
 }
 
 /// Lets the user correct an account: a misspelled name, the wrong type, an

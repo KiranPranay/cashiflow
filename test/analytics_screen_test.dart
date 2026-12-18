@@ -380,17 +380,21 @@ void main() {
           id: 'rot-in',
           name: 'Card rotation in',
           type: 'Income',
-          isPassThrough: true),
+          isPassThrough: true,
+          handlingGroup: 'Card rotation'),
       CategoryModel(
           id: 'rot-out',
           name: 'Card rotation out',
           type: 'Expense',
-          isPassThrough: true),
+          isPassThrough: true,
+          handlingGroup: 'Card rotation'),
       CategoryModel(
           id: 'rot-fee',
           name: 'Card rotation charges',
           type: 'Expense',
-          isServiceCharge: true),
+          isServiceCharge: true,
+          handlingGroup: 'Card rotation',
+          expectedRate: 2),
       CategoryModel(id: 'food', name: 'Food & Dining', type: 'Expense'),
     ];
 
@@ -432,12 +436,15 @@ void main() {
 
     testWidgets('says what rate the charge works out at', (tester) async {
       await pump(tester, ledger(), cats: handled);
-      expect(find.textContaining('2.00% of what came in'), findsOneWidget);
+      expect(find.textContaining('2.00% of what moved'), findsOneWidget);
     });
 
     testWidgets('measures the charge against the rate that was agreed',
         (tester) async {
-      await pump(tester, ledger(), cats: handled, chargeRate: 1);
+      await pump(tester, ledger(), chargeRate: 1, cats: [
+        for (final c in handled)
+          c.id == 'rot-fee' ? c.copyWith(expectedRate: 1) : c,
+      ]);
       // The whole point of storing a rate: being told when it has crept up.
       expect(find.textContaining('above the 1% you expect'), findsOneWidget);
     });
@@ -445,6 +452,79 @@ void main() {
     testWidgets('stays off the screen when nothing is marked', (tester) async {
       await pump(tester, [_tx(amount: 500, at: onDay(4), categoryId: 'food')]);
       expect(find.text('Money you only handled'), findsNothing);
+    });
+
+    // The other shape: nothing is billed, the money simply comes back short.
+    final netted = [
+      CategoryModel(
+          id: 'swipe',
+          name: 'Swiped at the shop',
+          type: 'Expense',
+          isPassThrough: true,
+          handlingGroup: 'Shop swipes',
+          expectedRate: 2.01),
+      CategoryModel(
+          id: 'back',
+          name: 'Sent back',
+          type: 'Income',
+          isPassThrough: true,
+          handlingGroup: 'Shop swipes'),
+      CategoryModel(id: 'food', name: 'Food & Dining', type: 'Expense'),
+    ];
+
+    testWidgets('a fee taken out before the money returns still shows',
+        (tester) async {
+      await pump(
+          tester,
+          [
+            _tx(amount: 22000, at: onDay(3), title: 'Shop', categoryId: 'swipe'),
+            _tx(
+                amount: 21558,
+                at: onDay(5),
+                type: 'Income',
+                title: 'Back',
+                categoryId: 'back'),
+          ],
+          cats: netted);
+      // 2.01% of ₹22,000. There is no payment anywhere that says ₹442.
+      expect(inCardWith('Money you only handled', find.text('₹442')),
+          findsOneWidget);
+      expect(find.textContaining('taken out before the money came back'),
+          findsOneWidget);
+    });
+
+    testWidgets('names each arrangement when more than one is running',
+        (tester) async {
+      await pump(
+          tester,
+          [
+            ...ledger(),
+            _tx(amount: 22000, at: onDay(3), title: 'Shop', categoryId: 'swipe'),
+            _tx(
+                amount: 21558,
+                at: onDay(5),
+                type: 'Income',
+                title: 'Back',
+                categoryId: 'back'),
+          ],
+          cats: [...handled, ...netted.take(2)]);
+      expect(find.text('Card rotation'), findsOneWidget);
+      expect(find.text('Shop swipes'), findsOneWidget);
+    });
+
+    testWidgets('money still out on a running cycle is named, not called cost',
+        (tester) async {
+      await pump(
+          tester,
+          [
+            _tx(amount: 22000, at: onDay(3), title: 'Shop', categoryId: 'swipe'),
+          ],
+          cats: netted);
+      // ₹442 is the fee; the other ₹21,558 is owed back, not spent.
+      expect(inCardWith('Money you only handled', find.text('₹442')),
+          findsOneWidget);
+      expect(find.textContaining('₹21,558 has not come back yet'),
+          findsOneWidget);
     });
   });
 }

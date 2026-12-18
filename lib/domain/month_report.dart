@@ -157,9 +157,24 @@ class MonthProfile {
     required this.guessedShare,
     required this.jumps,
     required this.usualSpend,
+    this.handling = const [],
   });
 
   final MonthOverview overview;
+
+  /// Each arrangement for handling money that moved this month, busiest
+  /// first. Empty unless the user has marked a category as pass-through.
+  final List<HandlingGroup> handling;
+
+  /// What every arrangement together cost over the month, billed fees and
+  /// deducted ones alike.
+  double get handlingCost =>
+      handling.fold<double>(0, (sum, g) => sum + g.cost);
+
+  /// What moved through them all.
+  double get handlingGross =>
+      handling.fold<double>(0, (sum, g) => sum + g.gross);
+
   final List<CategorySpend> categories;
   final List<MerchantSpend> payees;
   final List<MonthSpend> trend;
@@ -241,6 +256,7 @@ MonthProfile profileFor({
   required List<AccountModel> accounts,
   required DateTime now,
   int trendMonths = 6,
+  double? fallbackChargeRate,
 }) {
   // Derived here rather than taken as an argument: the categories are already
   // on hand, so the rules cannot drift out of step with the names they go with.
@@ -390,6 +406,8 @@ MonthProfile profileFor({
 
   return MonthProfile(
     overview: overview,
+    handling: handlingBetween(transactions, categories,
+        from: monthStart, to: monthEnd, fallbackRate: fallbackChargeRate),
     categories: categoryRows,
     payees: payeeRows,
     trend: trend,
