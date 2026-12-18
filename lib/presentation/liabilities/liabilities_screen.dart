@@ -15,6 +15,7 @@ import 'package:cashi_flow/domain/models/loan_model.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/loan_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
+import 'package:cashi_flow/presentation/liabilities/loan_detail_sheet.dart';
 import 'package:cashi_flow/presentation/liabilities/loan_editor_dialog.dart';
 
 class LiabilitiesScreen extends ConsumerWidget {
@@ -62,7 +63,7 @@ class LiabilitiesScreen extends ConsumerWidget {
               _LiabilityCard(
                 line: line,
                 onTap: line.kind == LiabilityKind.loan
-                    ? () => _editLoan(context, loans, line.id)
+                    ? () => _openLoan(context, loans, line.id)
                     : null,
               ),
           if (loans.any((l) => l.closed)) _ClosedLoans(loans: loans),
@@ -71,14 +72,27 @@ class LiabilitiesScreen extends ConsumerWidget {
     );
   }
 
-  void _editLoan(BuildContext context, List<LoanModel> loans, String id) {
+  /// Tapping a loan shows it. Changing it is a second, deliberate step.
+  void _openLoan(BuildContext context, List<LoanModel> loans, String id) {
     final loan = loans.where((l) => l.id == id).firstOrNull;
     if (loan == null) return;
-    showDialog(
+    openLoan(context, loan);
+  }
+}
+
+/// Show a loan, with editing one deliberate step further on.
+///
+/// Both places that open a loan go through here, so the settled list cannot
+/// quietly keep the old straight-to-the-editor behaviour.
+void openLoan(BuildContext context, LoanModel loan) {
+  showLoanDetailSheet(
+    context,
+    loan,
+    onEdit: () => showDialog(
       context: context,
       builder: (_) => LoanEditorDialog(loan: loan),
-    );
-  }
+    ),
+  );
 }
 
 class _Summary extends StatelessWidget {
@@ -465,10 +479,7 @@ class _ClosedLoans extends StatelessWidget {
                   color: scheme.primary, size: 20),
               title: Text(loan.name),
               subtitle: Text(loan.lender),
-              onTap: () => showDialog(
-                context: context,
-                builder: (_) => LoanEditorDialog(loan: loan),
-              ),
+              onTap: () => openLoan(context, loan),
             ),
         ],
       ),

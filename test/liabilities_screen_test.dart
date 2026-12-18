@@ -163,14 +163,41 @@ void main() {
         reason: 'it is on the page, but not owed');
   });
 
-  testWidgets('tapping a loan opens its terms', (tester) async {
+  testWidgets('tapping a loan shows it, and does not open the editor',
+      (tester) async {
+    // On a phone, reading what you owe and editing the rate on it were the
+    // same gesture. They are not any more.
     await pump(tester, loans: [loan()]);
     await tester.tap(find.text('Car loan'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
-    expect(find.text('Loan'), findsOneWidget);
+
+    expect(find.text('Owed now'), findsOneWidget);
+    expect(find.text('Edit this loan'), findsOneWidget);
+    // The editor's own fields are nowhere near this.
+    expect(find.text('Amount borrowed'), findsNothing);
+    expect(find.text('Rate % a year'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+  });
+
+  testWidgets('the editor is one deliberate press further on', (tester) async {
+    await pump(tester, loans: [loan()]);
+    await tester.tap(find.text('Car loan'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit this loan'));
+    await tester.pumpAndSettle();
+
     expect(find.text('Amount borrowed'), findsOneWidget);
     expect(find.text('Rate % a year'), findsOneWidget);
+  });
+
+  testWidgets('a settled loan opens the same way, not into the editor',
+      (tester) async {
+    await pump(tester, loans: [loan(closed: true)]);
+    await tester.tap(find.text('Car loan'));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit this loan'), findsOneWidget);
+    expect(find.text('Amount borrowed'), findsNothing);
   });
 
   testWidgets('a new loan can be entered and is saved', (tester) async {
