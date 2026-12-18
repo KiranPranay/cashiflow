@@ -354,10 +354,18 @@ Future<void> _apply(String path) async {
     await box.flush();
   }
 
-  // Only the category moves. Everything else about a recorded payment — the
-  // amount, the date, the type, the account — is what the bank actually said
-  // happened, and a filing mistake is no reason to let a script rewrite it.
-  // Those corrections belong in the app, one at a time, with the row in view.
+  // Only the category and the self-transfer flag move. Everything else about
+  // a recorded payment — the amount, the date, the type, the account — is what
+  // the bank actually said happened, and a filing mistake is no reason to let
+  // a script rewrite it. Those corrections belong in the app, one at a time,
+  // with the row in view.
+  //
+  // The flag is safe to set from here because balances do not consult it:
+  // signedAmountFor moves the account by the amount and the type alone. All
+  // it changes is whether the row counts as spending or earning, which is the
+  // whole point — one move between two of your own accounts arrives as two
+  // separate rows, and counted as they stand it is reported as money spent
+  // and the same money earned.
   final transactions = root['transactions'];
   if (transactions is List) {
     final box = await _open<TransactionModel>('transactions_v2');
@@ -371,26 +379,41 @@ Future<void> _apply(String path) async {
       }
       final id = raw['id'];
       if (id is! String) _fail('A transaction patch needs its "id".');
-      if (!raw.containsKey('categoryId')) {
-        _fail('A transaction patch may only set "categoryId".');
+      final sets = raw.keys.where((k) => k != 'id').toSet();
+      if (sets.isEmpty ||
+          !sets.every((k) => k == 'categoryId' || k == 'isSelfTransfer')) {
+        _fail('A transaction patch may only set "categoryId" or '
+            '"isSelfTransfer".');
       }
       final current = box.get(id);
       if (current == null) _fail('No transaction with id "$id" on the phone.');
-      final to = raw['categoryId'];
-      // copyWith reads null as "leave it alone", so clearing a category is not
-      // something this can express. Say so rather than appear to do it.
-      if (to is! String) {
-        _fail('"categoryId" must name a category; clearing one is a job for '
-            'the app, not this tool.');
+
+      var next = current;
+      final notes = <String>[];
+      if (raw.containsKey('categoryId')) {
+        final to = raw['categoryId'];
+        // copyWith reads null as "leave it alone", so clearing a category is
+        // not something this can express. Say so rather than appear to do it.
+        if (to is! String) {
+          _fail('"categoryId" must name a category; clearing one is a job for '
+              'the app, not this tool.');
+        }
+        if (!names.containsKey(to)) {
+          _fail('No category with id "$to" on the phone.');
+        }
+        final was = names[current.categoryId] ?? current.categoryId ?? 'none';
+        notes.add('$was -> ${names[to]}');
+        next = next.copyWith(categoryId: to);
       }
-      if (!names.containsKey(to)) {
-        _fail('No category with id "$to" on the phone.');
+      if (raw.containsKey('isSelfTransfer')) {
+        final flag = raw['isSelfTransfer'];
+        if (flag is! bool) _fail('"isSelfTransfer" must be true or false.');
+        notes.add(flag ? 'between your own accounts' : 'not a self transfer');
+        next = next.copyWith(isSelfTransfer: flag);
       }
-      await box.put(id, current.copyWith(categoryId: to));
-      final was = names[current.categoryId] ?? current.categoryId ?? 'none';
+      await box.put(id, next);
       stdout.writeln('~ payment ${_day(current.timestamp)} '
-          '${current.amount} ${current.title.trim()}  '
-          '$was -> ${names[to]}');
+          '${current.amount} ${current.title.trim()}  ${notes.join(' · ')}');
       touched++;
     }
     await box.flush();
