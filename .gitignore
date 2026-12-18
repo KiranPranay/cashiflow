@@ -52,3 +52,6 @@ apikey.txt
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Reference documents (loan statements etc.) — personal, never commit.
+/ref/
