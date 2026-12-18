@@ -186,8 +186,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       children: [
                         ...cats.map((cat) => ListTile(
                           contentPadding: const EdgeInsets.symmetric(horizontal: 32),
-                          title: Text(cat.name),
-                          subtitle: Text(cat.type),
+                          title: Text(cat.name.trim()),
+                          // Says how the category's money is counted, so a
+                          // category that is quietly being kept out of the
+                          // spending figures announces it here rather than
+                          // only inside its own dialog.
+                          subtitle: Text(_categoryNote(cat)),
+                          onTap: () => showEditCategoryDialog(context, ref, cat),
                           trailing: IconButton(icon: const Icon(Icons.delete_outline, color: Colors.red), onPressed: () => _deleteCategory(cat.id)),
                         )),
                         ListTile(
@@ -414,6 +419,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       onDelete: () => repo.deleteAccount(id),
       onUndo: () => repo.addAccount(account),
     );
+  }
+
+  /// The line under a category's name in the list.
+  ///
+  /// Kept to one short clause: the list is long, and the point is only to make
+  /// a category whose money is treated differently visible at a glance.
+  String _categoryNote(CategoryModel cat) {
+    if (cat.isServiceCharge) return '${cat.type} · charges for handling money';
+    if (cat.isPassThrough) return '${cat.type} · only passes through';
+    return cat.type;
   }
 
   Future<void> _deleteCategory(String id) async {

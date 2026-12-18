@@ -41,6 +41,18 @@ class UserSettingsModel extends HiveObject {
   @HiveField(7)
   final String? localAiBackend;
 
+  /// The rate a third party charges for handling a payment, as a percentage.
+  ///
+  /// Stored so it does not have to be retyped on every charge, and so a fee
+  /// that has crept up is visible against what was agreed. Null when no such
+  /// arrangement has been recorded.
+  /// The rate a third party charges for handling money, as a percentage.
+  ///
+  /// Stored so it does not have to be retyped, and so a fee that has crept up
+  /// shows against what was agreed. Null when no such arrangement is recorded.
+  @HiveField(8)
+  final double? serviceChargeRate;
+
   UserSettingsModel({
     this.id = 'settings',
     this.expectedIncomes = const {'Salary': 0.0},
@@ -50,6 +62,7 @@ class UserSettingsModel extends HiveObject {
     this.geminiApiKey,
     this.accountHolderName,
     this.localAiBackend,
+    this.serviceChargeRate,
   });
 
   UserSettingsModel copyWith({
@@ -61,6 +74,8 @@ class UserSettingsModel extends HiveObject {
     String? accountHolderName,
     String? localAiBackend,
     bool clearLocalAiBackend = false,
+    double? serviceChargeRate,
+    bool clearServiceChargeRate = false,
   }) {
     return UserSettingsModel(
       id: id,
@@ -72,6 +87,9 @@ class UserSettingsModel extends HiveObject {
       accountHolderName: accountHolderName ?? this.accountHolderName,
       localAiBackend:
           clearLocalAiBackend ? null : (localAiBackend ?? this.localAiBackend),
+      serviceChargeRate: clearServiceChargeRate
+          ? null
+          : (serviceChargeRate ?? this.serviceChargeRate),
     );
   }
 }

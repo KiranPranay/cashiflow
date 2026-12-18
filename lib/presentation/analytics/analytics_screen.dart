@@ -29,6 +29,7 @@ import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
 import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
+import 'package:cashi_flow/domain/pass_through.dart';
 import 'package:cashi_flow/domain/spending.dart';
 import 'package:cashi_flow/domain/spending_advice.dart';
 
@@ -81,7 +82,8 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
       ),
       body: transactions.when(
         data: (txs) => _body(context, txs, categories.value ?? const [],
-            accounts.value ?? const [], backend),
+            accounts.value ?? const [], backend,
+            agreedRate: validServiceChargeRate(settings.value?.serviceChargeRate)),
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => _Message(
           icon: Icons.error_outline,
@@ -97,8 +99,9 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
     List<TransactionModel> txs,
     List<CategoryModel> categories,
     List<AccountModel> accounts,
-    LocalAiBackend? backend,
-  ) {
+    LocalAiBackend? backend, {
+    double? agreedRate,
+  }) {
     final asAt = _asAt;
     final profile = profileFor(
       transactions: txs,
@@ -143,6 +146,8 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
           _PaceCard(overview: overview),
         _TrendCard(months: profile.trend, highlight: profile.trend.length - 1),
         _FlowCard(overview: overview),
+        if (overview.hasPassThrough)
+          _HandlingCard(overview: overview, agreedRate: agreedRate),
         if (profile.categories.isNotEmpty)
           _CategoryCard(rows: profile.categories),
         if (profile.payees.isNotEmpty) _PayeeCard(rows: profile.payees),
@@ -994,6 +999,127 @@ class _FlowCard extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+// ────────────────────── money that only passed through ──────────────────────
+
+/// What was handled this month and what the handling cost.
+///
+/// Shown only when the user has marked a category as pass-through, which is
+/// the only way the app can know any of this. Sitting directly under the in /
+/// out / kept card on purpose: that card's figures are smaller than the raw
+/// ledger because of what this one holds, and somebody comparing the two
+/// deserves the explanation in the next breath rather than nowhere at all.
+class _HandlingCard extends StatelessWidget {
+  const _HandlingCard({required this.overview, this.agreedRate});
+
+  final MonthOverview overview;
+
+  /// The rate the user says was agreed, for comparison. Null when unset.
+  final double? agreedRate;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final rate = overview.chargeRate;
+
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(Icons.swap_horiz_rounded,
+                    size: 18, color: scheme.onSurfaceVariant),
+                const SizedBox(width: 8),
+                const Text('Money you only handled',
+                    style:
+                        TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+              ],
+            ),
+            const SizedBox(height: 20),
+            Row(
+              children: [
+                Expanded(
+                  child: _Figure(
+                    label: 'Came in',
+                    value: formatMoney(overview.handledIn, withPaise: false),
+                    colour: scheme.onSurfaceVariant,
+                  ),
+                ),
+                Expanded(
+                  child: _Figure(
+                    label: 'Went back out',
+                    value: formatMoney(overview.handledOut, withPaise: false),
+                    colour: scheme.onSurfaceVariant,
+                  ),
+                ),
+              ],
+            ),
+            const Divider(height: 32),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                const Text('What it cost you',
+                    style:
+                        TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+                Text(
+                  formatMoney(overview.serviceCharges, withPaise: false),
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                    color: overview.serviceCharges > 0
+                        ? scheme.error
+                        : scheme.onSurface,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _costLine(rate),
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'The sums above are left out of what you spent and earned — the '
+              'money passed through your accounts without being yours. The '
+              'charge is not: that is a real cost, and it is counted in what '
+              'went out.',
+              style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// The sentence under the charge. Says what was actually paid against what
+  /// was agreed, because a fee quietly going up is the thing worth catching.
+  String _costLine(double? rate) {
+    if (overview.serviceCharges <= 0) {
+      return 'Nothing charged this month. Anything you are billed for handling '
+          'this money shows here once it is filed under a charges category.';
+    }
+    if (rate == null) {
+      return 'No handled money came in this month to work a rate out against.';
+    }
+    final shown = '${rate.toStringAsFixed(2)}% of what came in';
+    if (agreedRate == null) return 'That works out at $shown.';
+    final gap = rate - agreedRate!;
+    if (gap.abs() < 0.05) {
+      return 'That works out at $shown, which is the '
+          '${agreedRate!.toStringAsFixed(agreedRate! % 1 == 0 ? 0 : 2)}% you '
+          'expect.';
+    }
+    final agreed =
+        '${agreedRate!.toStringAsFixed(agreedRate! % 1 == 0 ? 0 : 2)}%';
+    return gap > 0
+        ? 'That works out at $shown — above the $agreed you expect.'
+        : 'That works out at $shown — under the $agreed you expect.';
   }
 }
 

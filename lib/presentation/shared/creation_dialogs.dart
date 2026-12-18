@@ -8,6 +8,8 @@ import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
+import 'package:cashi_flow/domain/pass_through.dart';
+import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
 import 'package:cashi_flow/domain/shared_limits.dart';
 
 Future<void> showAddAccountDialog(BuildContext context, WidgetRef ref) async {
@@ -137,6 +139,149 @@ Future<void> showAddCategoryDialog(BuildContext context, WidgetRef ref, {String?
       )
     )
   );
+}
+
+/// Lets the user correct a category, and say how its money should be counted.
+///
+/// The two switches here are the whole of the pass-through feature as far as
+/// the user is concerned. They are worded as plain statements about the money
+/// rather than as jargon, because the decision is about what the figures ought
+/// to mean, and nobody should have to learn a term to make it.
+Future<void> showEditCategoryDialog(
+  BuildContext context,
+  WidgetRef ref,
+  CategoryModel category,
+) async {
+  final nameCtrl = TextEditingController(text: category.name.trim());
+  final rateCtrl = TextEditingController();
+  String type = category.type;
+  var passesThrough = category.isPassThrough;
+  var holdsCharges = category.isServiceCharge;
+
+  final agreed = validServiceChargeRate(
+      ref.read(userSettingsStreamProvider).value?.serviceChargeRate);
+  if (agreed != null) {
+    rateCtrl.text = agreed % 1 == 0
+        ? agreed.toStringAsFixed(0)
+        : agreed.toStringAsFixed(2);
+  }
+
+  final saved = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => StatefulBuilder(
+      builder: (context, setLocal) => AlertDialog(
+        title: const Text('Edit category'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              DropdownButtonFormField<String>(
+                initialValue: type,
+                items: ['Expense', 'Income', 'Transfer']
+                    .map((t) => DropdownMenuItem(value: t, child: Text(t)))
+                    .toList(),
+                onChanged: (v) => setLocal(() => type = v!),
+                decoration: const InputDecoration(labelText: 'Type'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: nameCtrl,
+                textCapitalization: TextCapitalization.sentences,
+                decoration: const InputDecoration(labelText: 'Name'),
+              ),
+              const SizedBox(height: 16),
+              const Divider(height: 1),
+              const SizedBox(height: 12),
+              const Text('How this money is counted',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
+              const SizedBox(height: 4),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: passesThrough,
+                onChanged: (v) => setLocal(() {
+                  passesThrough = v;
+                  if (v) holdsCharges = false;
+                }),
+                title: const Text('This money only passes through',
+                    style: TextStyle(fontSize: 14)),
+                subtitle: const Text(
+                  'Funds you handle for someone else, or route through one '
+                  'account to reach another. Your balances still show every '
+                  'movement; it is left out of what you spent and earned, '
+                  'because it was never yours to spend.',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: holdsCharges,
+                onChanged: (v) => setLocal(() {
+                  holdsCharges = v;
+                  if (v) passesThrough = false;
+                }),
+                title: const Text('These are charges for handling it',
+                    style: TextStyle(fontSize: 14)),
+                subtitle: const Text(
+                  'A fee, commission or convenience charge someone bills you '
+                  'for moving that money. It is counted in what you spent, '
+                  'and reported on its own so you can see what the '
+                  'arrangement costs.',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+              ),
+              if (holdsCharges) ...[
+                const SizedBox(height: 8),
+                TextField(
+                  controller: rateCtrl,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  decoration: const InputDecoration(
+                    labelText: 'Rate you expect (%)',
+                    helperText: 'Only used to check what you were actually '
+                        'charged. Leave it empty if there is no set rate.',
+                    helperMaxLines: 3,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Save')),
+        ],
+      ),
+    ),
+  );
+
+  if (saved != true) return;
+  final name = nameCtrl.text.trim();
+  if (name.isEmpty) return;
+
+  await ref.read(categoryRepositoryProvider).updateCategory(category.copyWith(
+        name: name,
+        type: type,
+        isPassThrough: passesThrough,
+        isServiceCharge: holdsCharges,
+      ));
+
+  if (holdsCharges) {
+    final rate = validServiceChargeRate(double.tryParse(rateCtrl.text.trim()));
+    final settings = ref.read(userSettingsStreamProvider).value;
+    if (settings != null && rate != agreed) {
+      await ref.read(userSettingsRepositoryProvider).saveSettings(
+            settings.copyWith(
+              serviceChargeRate: rate,
+              clearServiceChargeRate: rate == null,
+            ),
+          );
+    }
+  }
 }
 
 /// Lets the user correct an account: a misspelled name, the wrong type, an

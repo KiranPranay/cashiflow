@@ -61,6 +61,7 @@ void main() {
     List<CategoryModel>? cats,
     String? backendId,
     MonthAnalysisCache? cache,
+    double? chargeRate,
   }) async {
     // Tall enough that every card is built, so a finder failing means the card
     // is genuinely absent rather than merely scrolled out of the viewport.
@@ -80,9 +81,11 @@ void main() {
         // No on-device engine configured, so the app's own ranking of the
         // advice stands and nothing asks a model anything.
         userSettingsStreamProvider.overrideWith((ref) => Stream.value(
-            backendId == null
+            backendId == null && chargeRate == null
                 ? null
-                : UserSettingsModel(localAiBackend: backendId))),
+                : UserSettingsModel(
+                    localAiBackend: backendId,
+                    serviceChargeRate: chargeRate))),
         // Never the real preferences: an in-memory cache per test keeps them
         // independent of each other and of the device.
         monthAnalysisCacheProvider
@@ -367,5 +370,81 @@ void main() {
     final back = tester
         .widget<IconButton>(find.widgetWithIcon(IconButton, Icons.chevron_left));
     expect(back.onPressed, isNotNull);
+  });
+
+  group('money that only passed through', () {
+    // The same shape as the ledger this was built for: funds arrive, go
+    // straight back out, and a single fee is charged on the pair of them.
+    final handled = [
+      CategoryModel(
+          id: 'rot-in',
+          name: 'Card rotation in',
+          type: 'Income',
+          isPassThrough: true),
+      CategoryModel(
+          id: 'rot-out',
+          name: 'Card rotation out',
+          type: 'Expense',
+          isPassThrough: true),
+      CategoryModel(
+          id: 'rot-fee',
+          name: 'Card rotation charges',
+          type: 'Expense',
+          isServiceCharge: true),
+      CategoryModel(id: 'food', name: 'Food & Dining', type: 'Expense'),
+    ];
+
+    List<TransactionModel> ledger() => [
+          _tx(
+              amount: 100000,
+              at: onDay(10),
+              type: 'Income',
+              title: 'Funds in',
+              categoryId: 'rot-in'),
+          _tx(
+              amount: 100000,
+              at: onDay(10),
+              title: 'Card paid',
+              categoryId: 'rot-out'),
+          _tx(
+              amount: 2000,
+              at: onDay(10),
+              title: 'Handling fee',
+              categoryId: 'rot-fee'),
+          _tx(amount: 500, at: onDay(4), categoryId: 'food'),
+        ];
+
+    testWidgets('is kept out of the month total', (tester) async {
+      await pump(tester, ledger(), cats: handled);
+      // ₹2,500, not ₹1,02,500: the fee counts, the rotation does not.
+      expect(find.text('₹2,500'), findsWidgets);
+      expect(find.textContaining('1,02,500'), findsNothing);
+    });
+
+    testWidgets('is reported on its own, with what it cost', (tester) async {
+      await pump(tester, ledger(), cats: handled);
+      expect(find.text('Money you only handled'), findsOneWidget);
+      expect(inCardWith('Money you only handled', find.text('₹1,00,000')),
+          findsNWidgets(2));
+      expect(inCardWith('Money you only handled', find.text('₹2,000')),
+          findsOneWidget);
+    });
+
+    testWidgets('says what rate the charge works out at', (tester) async {
+      await pump(tester, ledger(), cats: handled);
+      expect(find.textContaining('2.00% of what came in'), findsOneWidget);
+    });
+
+    testWidgets('measures the charge against the rate that was agreed',
+        (tester) async {
+      await pump(tester, ledger(), cats: handled, chargeRate: 1);
+      // The whole point of storing a rate: being told when it has crept up.
+      expect(find.textContaining('above the 1% you expect'), findsOneWidget);
+    });
+
+    testWidgets('stays off the screen when nothing is marked', (tester) async {
+      await pump(tester, [_tx(amount: 500, at: onDay(4), categoryId: 'food')]);
+      expect(find.text('Money you only handled'), findsNothing);
+    });
   });
 }
