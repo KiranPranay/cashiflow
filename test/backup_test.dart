@@ -130,6 +130,115 @@ void main() {
     expect(loans.keys, ['car']);
   });
 
+  /// One of each record, with every field added since backups began.
+  Future<void> fill() async {
+    await Hive.box<CategoryModel>('categories').put(
+        'rent',
+        CategoryModel(
+            id: 'rent',
+            name: 'Rent handling',
+            type: 'Expense',
+            isPassThrough: true,
+            isServiceCharge: true,
+            handlingGroup: 'flat',
+            expectedRate: 1.5));
+    await Hive.box<AccountModel>('accounts').put(
+        'axis',
+        AccountModel(
+            id: 'axis',
+            name: 'Axis Card',
+            type: 'Credit',
+            balance: 0,
+            creditLimit: 100000,
+            limitGroup: 'axis-pool',
+            statementDay: 17));
+    await Hive.box<TransactionModel>('transactions_v2').put(
+        'tea',
+        TransactionModel(
+            id: 'tea',
+            amount: 20,
+            timestamp: DateTime(2026, 12, 1),
+            title: 'Tea',
+            type: 'Expense',
+            accountId: 'axis',
+            categoryGuessed: true,
+            screeningNote: 'Read from a card alert'));
+    await Hive.box<UserSettingsModel>('user_settings').put(
+        'settings',
+        UserSettingsModel(
+            onboardingCompleted: true,
+            localAiBackend: 'aicore',
+            serviceChargeRate: 2.25));
+    await loans.put('car', full());
+  }
+
+  List<Object?> newerFields() {
+    final c = Hive.box<CategoryModel>('categories').get('rent')!;
+    final a = Hive.box<AccountModel>('accounts').get('axis')!;
+    final t = Hive.box<TransactionModel>('transactions_v2').get('tea')!;
+    final s = Hive.box<UserSettingsModel>('user_settings').get('settings')!;
+    return [
+      c.isPassThrough, c.isServiceCharge, c.handlingGroup, c.expectedRate, //
+      a.limitGroup, a.statementDay, t.categoryGuessed, t.screeningNote,
+      s.localAiBackend, s.serviceChargeRate,
+    ];
+  }
+
+  test('the fields added since backups began come back too', () async {
+    await fill();
+    final before = newerFields();
+    picker.file = (await export()).path;
+    expect(await BackupService().importBackup(), isTrue);
+    expect(newerFields(), before);
+    expect(before, isNot(contains(anyOf(isNull, isFalse))));
+  });
+
+  test('a file from before those fields restores with them unset', () async {
+    await fill();
+    final file = await export();
+    final old = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+    for (final record in [
+      (old['categories'] as List).first,
+      (old['accounts'] as List).first,
+      (old['transactions'] as List).first,
+      old['settings'],
+    ]) {
+      (record as Map).removeWhere((key, _) => const {
+            'isPassThrough', 'isServiceCharge', 'handlingGroup', //
+            'expectedRate', 'limitGroup', 'statementDay', 'categoryGuessed',
+            'screeningNote', 'localAiBackend', 'serviceChargeRate',
+          }.contains(key));
+    }
+    await file.writeAsString(jsonEncode(old));
+    picker.file = file.path;
+    expect(await BackupService().importBackup(), isTrue);
+    expect(newerFields(),
+        [false, false, null, null, null, null, false, null, null, null]);
+  });
+
+  // A field added to a model and not to the backup is lost without a word, so
+  // the two are compared here rather than left to be remembered.
+  test('the file has every field the app stores', () async {
+    await fill();
+    final saved = jsonDecode(await (await export()).readAsString());
+    final records = {
+      'transaction': (saved['transactions'] as List).first,
+      'account': (saved['accounts'] as List).first,
+      'category': (saved['categories'] as List).first,
+      'loan': (saved['loans'] as List).first,
+      // There is only ever one settings record, so its id is not written.
+      'user_settings': {...saved['settings'] as Map, 'id': 'settings'},
+    };
+    records.forEach((model, record) {
+      final source =
+          File('lib/domain/models/${model}_model.dart').readAsStringSync();
+      final stored = source.split('@HiveField(').skip(1).map(
+          (s) => RegExp(r'final\s[^;=]*?(\w+)\s*;').firstMatch(s)!.group(1)!);
+      expect(stored, isNotEmpty);
+      expect((record as Map).keys, containsAll(stored), reason: model);
+    });
+  });
+
   group('a damaged file is refused with the data here untouched:', () {
     final damage = <String, void Function(Map<String, dynamic>)>{
       'a transaction without an amount': (b) =>

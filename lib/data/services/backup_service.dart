@@ -54,6 +54,8 @@ class BackupService {
         accountHolderName: _asStringOrNull(s['accountHolderName']),
         lastNotificationCleanup:
             DateTime.tryParse(s['lastNotificationCleanup']?.toString() ?? ''),
+        localAiBackend: _asStringOrNull(s['localAiBackend']),
+        serviceChargeRate: (s['serviceChargeRate'] as num?)?.toDouble(),
       );
 
   CategoryModel _categoryFromJson(dynamic c) => CategoryModel(
@@ -64,6 +66,10 @@ class BackupService {
         // BUGFIX(2): parse colorHex robustly; fall back to the model's
         // default grey (0xFFAAAAAA) rather than 0 (invisible) on failure.
         colorHex: _asInt(c['colorHex'], fallback: 0xFFAAAAAA),
+        isPassThrough: c['isPassThrough'] == true,
+        isServiceCharge: c['isServiceCharge'] == true,
+        handlingGroup: _asStringOrNull(c['handlingGroup']),
+        expectedRate: (c['expectedRate'] as num?)?.toDouble(),
       );
 
   AccountModel _accountFromJson(dynamic a) => AccountModel(
@@ -82,6 +88,8 @@ class BackupService {
         openingBalanceDate:
             DateTime.tryParse(a['openingBalanceDate']?.toString() ?? ''),
         creditLimit: _asDouble(a['creditLimit']),
+        limitGroup: _asStringOrNull(a['limitGroup']),
+        statementDay: (a['statementDay'] as num?)?.toInt(),
         iconName: a['iconName'].toString(),
         colorHex: _asInt(a['colorHex'], fallback: 0xFFAAAAAA),
       );
@@ -102,6 +110,8 @@ class BackupService {
         status: t['status'].toString(),
         rawNotificationText: _asStringOrNull(t['rawNotificationText']),
         isSelfTransfer: t['isSelfTransfer'] == true,
+        categoryGuessed: t['categoryGuessed'] == true,
+        screeningNote: _asStringOrNull(t['screeningNote']),
       );
 
   Map<String, dynamic> _loanToJson(LoanModel l) => {
@@ -162,6 +172,8 @@ class BackupService {
         'status': t.status,
         'rawNotificationText': t.rawNotificationText,
         'isSelfTransfer': t.isSelfTransfer,
+        'categoryGuessed': t.categoryGuessed,
+        'screeningNote': t.screeningNote,
       }).toList();
 
       final accList = accBox.values.map((a) => {
@@ -172,6 +184,8 @@ class BackupService {
         'openingBalance': a.openingBalance,
         'openingBalanceDate': a.openingBalanceDate?.toIso8601String(),
         'creditLimit': a.creditLimit,
+        'limitGroup': a.limitGroup,
+        'statementDay': a.statementDay,
         'iconName': a.iconName,
         // BUGFIX(2): emit colorHex as a raw int so it round-trips via _asInt().
         'colorHex': a.colorHex,
@@ -184,6 +198,10 @@ class BackupService {
         'iconName': c.iconName,
         // BUGFIX(2): emit colorHex as a raw int so it round-trips via _asInt().
         'colorHex': c.colorHex,
+        'isPassThrough': c.isPassThrough,
+        'isServiceCharge': c.isServiceCharge,
+        'handlingGroup': c.handlingGroup,
+        'expectedRate': c.expectedRate,
       }).toList();
 
       final loanList =
@@ -200,6 +218,8 @@ class BackupService {
         'baseBankAccountId': setObj.baseBankAccountId,
         'accountHolderName': setObj.accountHolderName,
         'lastNotificationCleanup': setObj.lastNotificationCleanup?.toIso8601String(),
+        'localAiBackend': setObj.localAiBackend,
+        'serviceChargeRate': setObj.serviceChargeRate,
       } : null;
 
       final backupData = {
