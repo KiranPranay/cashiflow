@@ -278,15 +278,16 @@ class Meter extends StatelessWidget {
     final p = LedgerPalette.of(context);
     return ClipRRect(
       borderRadius: BorderRadius.circular(height),
-      child: SizedBox(
+      child: Container(
         height: height,
-        child: Stack(children: [
-          Positioned.fill(child: ColoredBox(color: p.track)),
-          FractionallySizedBox(
-            widthFactor: (pct.clamp(0, 100)) / 100,
-            child: ColoredBox(color: color),
-          ),
-        ]),
+        width: double.infinity,
+        color: p.track,
+        alignment: AlignmentDirectional.centerStart,
+        child: FractionallySizedBox(
+          widthFactor: pct.clamp(0, 100) / 100,
+          heightFactor: 1,
+          child: ColoredBox(color: color),
+        ),
       ),
     );
   }

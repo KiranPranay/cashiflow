@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:card_ledger/card_ledger.dart';
-import 'package:card_ledger/src/ui/common.dart' show NetworkLogos;
+import 'package:card_ledger/src/ui/common.dart' show Meter, NetworkLogos;
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -752,5 +752,30 @@ void main() {
     expect(await readInstallExpiry(executable: exe), DateTime.utc(2026, 12, 26, 4, 10, 25));
     await profile.writeAsBytes([0x30, 0x82, 0xff]);
     expect(await readInstallExpiry(executable: exe), isNull);
+  });
+
+  testWidgets('a meter is filled from the start, as far as its percentage', (t) async {
+    const fill = Color(0xff0000ff);
+    Future<Size> filled(double pct) async {
+      await t.pumpWidget(
+        MaterialApp(
+          theme: CardLedgerTheme.light(),
+          home: Center(
+            child: SizedBox(
+              width: 200,
+              child: Column(children: [Meter(pct: pct, color: fill, height: 8)]),
+            ),
+          ),
+        ),
+      );
+      final bar = find.byWidgetPredicate((w) => w is ColoredBox && w.color == fill);
+      expect(t.getSize(find.byType(Meter)), const Size(200, 8));
+      expect(t.getTopLeft(bar), t.getTopLeft(find.byType(Meter)));
+      return t.getSize(bar);
+    }
+
+    expect(await filled(25), const Size(50, 8));
+    expect(await filled(0), const Size(0, 8));
+    expect(await filled(140), const Size(200, 8));
   });
 }
