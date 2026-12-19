@@ -45,8 +45,9 @@ class _Picker extends FilePicker {
       FilePickerResult([PlatformFile(name: 'b.json', size: 0, path: file)]);
 }
 
-/// "Save a copy of everything to a file" saved everything but the loans, and
-/// said nothing. Written out and read back here through real files.
+/// The exported backup, written out and read back through real files. It is
+/// what someone has left when a phone is gone, so what matters is that
+/// everything comes back, and that a file which can't be read costs nothing.
 void main() {
   late Directory dir;
   late _Picker picker;
@@ -127,6 +128,66 @@ void main() {
     picker.file = file.path;
     expect(await BackupService().importBackup(), isTrue);
     expect(loans.keys, ['car']);
+  });
+
+  group('a damaged file is refused with the data here untouched:', () {
+    final damage = <String, void Function(Map<String, dynamic>)>{
+      'a transaction without an amount': (b) =>
+          (b['transactions'] as List).first.remove('amount'),
+      'a transaction with an unreadable date': (b) =>
+          (b['transactions'] as List).first['timestamp'] = 'sometime',
+      'an income that is not a number': (b) =>
+          b['settings']['expectedIncomes'] = {'Salary': 'lots'},
+      'accounts that are not a list': (b) => b['accounts'] = 'hdfc',
+      'no transactions at all in it': (b) => b.remove('transactions'),
+      'nothing in it but a version': (b) =>
+          b.removeWhere((key, _) => key != 'version'),
+    };
+    damage.forEach((what, spoil) {
+      test(what, () async {
+        final txs = Hive.box<TransactionModel>('transactions_v2');
+        final accounts = Hive.box<AccountModel>('accounts');
+        final categories = Hive.box<CategoryModel>('categories');
+        final settings = Hive.box<UserSettingsModel>('user_settings');
+        await txs.put(
+            'tea',
+            TransactionModel(
+                id: 'tea',
+                amount: 20,
+                timestamp: DateTime(2026, 12, 1),
+                title: 'Tea',
+                type: 'Expense',
+                accountId: 'hdfc'));
+        await accounts.put('hdfc',
+            AccountModel(id: 'hdfc', name: 'HDFC', type: 'Bank', balance: 10));
+        await categories.put(
+            'food', CategoryModel(id: 'food', name: 'Food', type: 'Expense'));
+        await settings.put(
+            'settings', UserSettingsModel(onboardingCompleted: true));
+        await loans.put('car', full());
+
+        final file = await export();
+        final bad = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+        spoil(bad);
+        await file.writeAsString(jsonEncode(bad));
+        picker.file = file.path;
+
+        expect(await BackupService().importBackup(), isFalse);
+        expect({
+          'transactions': txs.keys.toList(),
+          'accounts': accounts.keys.toList(),
+          'categories': categories.keys.toList(),
+          'settings': settings.keys.toList(),
+          'loans': loans.keys.toList(),
+        }, {
+          'transactions': ['tea'],
+          'accounts': ['hdfc'],
+          'categories': ['food'],
+          'settings': ['settings'],
+          'loans': ['car'],
+        });
+      });
+    });
   });
 
   test('a loan that cannot be read stops the restore before anything is lost',

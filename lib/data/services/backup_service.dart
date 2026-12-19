@@ -36,6 +36,74 @@ class BackupService {
   // as null, so an absent/null field is never stored as the literal "null".
   String? _asStringOrNull(dynamic value) => value?.toString();
 
+  /// The rows under [key]. Every backup the app has written has each section,
+  /// empty or not, so a file without one is damaged or is something else.
+  List<dynamic> _rows(dynamic payload, String key) {
+    final rows = payload[key];
+    if (rows is! List) throw FormatException('No $key in this file.');
+    return rows;
+  }
+
+  UserSettingsModel _settingsFromJson(dynamic s) => UserSettingsModel(
+        onboardingCompleted: s['onboardingCompleted'] ?? true,
+        expectedIncomes: (s['expectedIncomes'] as Map?)?.map(
+                (k, v) => MapEntry(k.toString(), (v as num).toDouble())) ??
+            {},
+        geminiApiKey: s['geminiApiKey'],
+        baseBankAccountId: _asStringOrNull(s['baseBankAccountId']),
+        accountHolderName: _asStringOrNull(s['accountHolderName']),
+        lastNotificationCleanup:
+            DateTime.tryParse(s['lastNotificationCleanup']?.toString() ?? ''),
+      );
+
+  CategoryModel _categoryFromJson(dynamic c) => CategoryModel(
+        id: c['id'].toString(),
+        name: c['name'].toString(),
+        type: c['type'].toString(),
+        iconName: c['iconName'].toString(),
+        // BUGFIX(2): parse colorHex robustly; fall back to the model's
+        // default grey (0xFFAAAAAA) rather than 0 (invisible) on failure.
+        colorHex: _asInt(c['colorHex'], fallback: 0xFFAAAAAA),
+      );
+
+  AccountModel _accountFromJson(dynamic a) => AccountModel(
+        id: a['id'].toString(),
+        name: a['name'].toString(),
+        type: a['type'].toString(),
+        // BUGFIX(2): coerce numeric fields safely (int/double/String/null)
+        // so an unexpected JSON type can't throw and abort the whole import.
+        balance: _asDouble(a['balance']),
+        // Older backups predate the derived-balance model and carry only
+        // the stored total; treat that as the opening balance so the
+        // restored ledger reconciles the same way it did before.
+        openingBalance: a['openingBalance'] != null
+            ? _asDouble(a['openingBalance'])
+            : _asDouble(a['balance']),
+        openingBalanceDate:
+            DateTime.tryParse(a['openingBalanceDate']?.toString() ?? ''),
+        creditLimit: _asDouble(a['creditLimit']),
+        iconName: a['iconName'].toString(),
+        colorHex: _asInt(a['colorHex'], fallback: 0xFFAAAAAA),
+      );
+
+  TransactionModel _transactionFromJson(dynamic t) => TransactionModel(
+        id: t['id'].toString(),
+        amount: (t['amount'] as num).toDouble(),
+        timestamp: DateTime.parse(t['timestamp'].toString()),
+        title: t['title'].toString(),
+        type: t['type'].toString(),
+        accountId: t['accountId'].toString(),
+        categoryId: _asStringOrNull(t['categoryId']),
+        // BUGFIX(3): preserve genuine nulls so optional fields are never
+        // stored as the literal string "null".
+        destinationAccountId: _asStringOrNull(t['destinationAccountId']),
+        referenceNumber: _asStringOrNull(t['referenceNumber']),
+        description: _asStringOrNull(t['description']),
+        status: t['status'].toString(),
+        rawNotificationText: _asStringOrNull(t['rawNotificationText']),
+        isSelfTransfer: t['isSelfTransfer'] == true,
+      );
+
   Map<String, dynamic> _loanToJson(LoanModel l) => {
         'id': l.id,
         'name': l.name,
@@ -195,106 +263,35 @@ class BackupService {
           throw Exception("Invalid backup file structure.");
         }
 
+        // The whole file is read before anything here is cleared, so one that
+        // turns out to be damaged is refused with the old data still in place.
+        final transactions =
+            _rows(payload, 'transactions').map(_transactionFromJson).toList();
+        final accounts = _rows(payload, 'accounts').map(_accountFromJson).toList();
+        final categories =
+            _rows(payload, 'categories').map(_categoryFromJson).toList();
+        final settings = payload['settings'] == null
+            ? null
+            : _settingsFromJson(payload['settings']);
+        // A backup taken before loans were saved says nothing about them, which
+        // is not the same as saying there are none: the loans here are then
+        // left alone.
+        final loans = payload['loans'] == null
+            ? null
+            : _rows(payload, 'loans').map(_loanFromJson).toList();
+
         final txBox = Hive.box<TransactionModel>('transactions_v2');
         final accBox = Hive.box<AccountModel>('accounts');
         final catBox = Hive.box<CategoryModel>('categories');
         final setBox = Hive.box<UserSettingsModel>('user_settings');
-
-        // A backup taken before loans were saved says nothing about them, which
-        // is not the same as saying there are none: the loans here are then
-        // left alone. Read before anything is cleared, so a file with a loan
-        // that cannot be read is refused while the old data is still there.
-        final List<LoanModel>? loans = payload['loans'] == null
-            ? null
-            : (payload['loans'] as List).map(_loanFromJson).toList();
-
-        // Clear existing data safely
         await txBox.clear();
         await accBox.clear();
         await catBox.clear();
         await setBox.clear();
-
-        // 1. Settings
-        if (payload['settings'] != null) {
-          final sm = payload['settings'];
-          await setBox.put('settings', UserSettingsModel(
-            onboardingCompleted: sm['onboardingCompleted'] ?? true,
-            expectedIncomes: (sm['expectedIncomes'] as Map?)?.map((k, v) => MapEntry(k.toString(), (v as num).toDouble())) ?? {},
-            geminiApiKey: sm['geminiApiKey'],
-            baseBankAccountId: _asStringOrNull(sm['baseBankAccountId']),
-            accountHolderName: _asStringOrNull(sm['accountHolderName']),
-            lastNotificationCleanup:
-                DateTime.tryParse(sm['lastNotificationCleanup']?.toString() ?? ''),
-          ));
-        }
-
-        // 2. Categories
-        if (payload['categories'] != null) {
-          final cats = (payload['categories'] as List).map((c) => CategoryModel(
-            id: c['id'].toString(),
-            name: c['name'].toString(),
-            type: c['type'].toString(),
-            iconName: c['iconName'].toString(),
-            // BUGFIX(2): parse colorHex robustly; fall back to the model's
-            // default grey (0xFFAAAAAA) rather than 0 (invisible) on failure.
-            colorHex: _asInt(c['colorHex'], fallback: 0xFFAAAAAA),
-          )).toList();
-          for (var c in cats) {
-            await catBox.put(c.id, c);
-          }
-        }
-
-        // 3. Accounts
-        if (payload['accounts'] != null) {
-          final accs = (payload['accounts'] as List).map((a) => AccountModel(
-            id: a['id'].toString(),
-            name: a['name'].toString(),
-            type: a['type'].toString(),
-            // BUGFIX(2): coerce numeric fields safely (int/double/String/null)
-            // so an unexpected JSON type can't throw and abort the whole import.
-            balance: _asDouble(a['balance']),
-            // Older backups predate the derived-balance model and carry only
-            // the stored total; treat that as the opening balance so the
-            // restored ledger reconciles the same way it did before.
-            openingBalance: a['openingBalance'] != null
-                ? _asDouble(a['openingBalance'])
-                : _asDouble(a['balance']),
-            openingBalanceDate:
-                DateTime.tryParse(a['openingBalanceDate']?.toString() ?? ''),
-            creditLimit: _asDouble(a['creditLimit']),
-            iconName: a['iconName'].toString(),
-            colorHex: _asInt(a['colorHex'], fallback: 0xFFAAAAAA),
-          )).toList();
-          for (var a in accs) {
-            await accBox.put(a.id, a);
-          }
-        }
-
-        // 4. Transactions
-        if (payload['transactions'] != null) {
-          final txs = (payload['transactions'] as List).map((t) => TransactionModel(
-            id: t['id'].toString(),
-            amount: (t['amount'] as num).toDouble(),
-            timestamp: DateTime.parse(t['timestamp'].toString()),
-            title: t['title'].toString(),
-            type: t['type'].toString(),
-            accountId: t['accountId'].toString(),
-            categoryId: _asStringOrNull(t['categoryId']),
-            // BUGFIX(3): preserve genuine nulls so optional fields are never
-            // stored as the literal string "null".
-            destinationAccountId: _asStringOrNull(t['destinationAccountId']),
-            referenceNumber: _asStringOrNull(t['referenceNumber']),
-            description: _asStringOrNull(t['description']),
-            status: t['status'].toString(),
-            rawNotificationText: _asStringOrNull(t['rawNotificationText']),
-            isSelfTransfer: t['isSelfTransfer'] == true,
-          )).toList();
-          for (var tx in txs) {
-            await txBox.put(tx.id, tx);
-          }
-        }
-
-        // 5. Loans
+        if (settings != null) await setBox.put('settings', settings);
+        await catBox.putAll({for (final c in categories) c.id: c});
+        await accBox.putAll({for (final a in accounts) a.id: a});
+        await txBox.putAll({for (final t in transactions) t.id: t});
         if (loans != null) {
           final loanBox = Hive.box<LoanModel>('loans');
           await loanBox.clear();
