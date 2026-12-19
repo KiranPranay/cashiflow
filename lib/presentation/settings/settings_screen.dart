@@ -4,6 +4,7 @@ import 'package:go_router/go_router.dart';
 import 'package:hive/hive.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
+import 'package:cashi_flow/domain/models/loan_model.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
 import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
@@ -471,13 +472,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final accBox = Hive.box<AccountModel>('accounts');
     final catBox = Hive.box<CategoryModel>('categories');
     final setBox = Hive.box<UserSettingsModel>('user_settings');
+    final loanBox = Hive.box<LoanModel>('loans');
 
     final ok = await confirmDelete(
       context,
       title: 'Replace your data with a backup?',
       message: 'Everything in the app right now — ${txBox.length} transactions, '
           'your accounts, categories and settings — is replaced by what is in '
-          'the backup file you pick. You will have a few seconds to undo it.',
+          'the backup file you pick. Loans are replaced too, if the backup '
+          'has them. You will have a few seconds to undo it.',
       confirmLabel: 'Choose a file',
     );
     if (!ok) return;
@@ -487,6 +490,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final accounts = {for (final a in accBox.values) a.id: a};
     final categories = {for (final c in catBox.values) c.id: c};
     final settings = setBox.get('settings');
+    final loans = {for (final l in loanBox.values) l.id: l};
 
     if (context.mounted) {
       ScaffoldMessenger.of(context)
@@ -511,9 +515,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         await accBox.clear();
         await catBox.clear();
         await setBox.clear();
+        await loanBox.clear();
         await txBox.putAll(txs);
         await accBox.putAll(accounts);
         await catBox.putAll(categories);
+        await loanBox.putAll(loans);
         if (settings != null) await setBox.put('settings', settings);
       },
     );
@@ -525,13 +531,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final accBox = Hive.box<AccountModel>('accounts');
     final catBox = Hive.box<CategoryModel>('categories');
     final setBox = Hive.box<UserSettingsModel>('user_settings');
+    final loanBox = Hive.box<LoanModel>('loans');
 
     final ok = await confirmDelete(
       context,
       title: 'Erase everything?',
       message: 'This clears all ${txBox.length} transactions, your accounts, '
-          'your categories and your settings, and starts the app over from '
-          'setup. You will have a few seconds to undo it.',
+          'your loans, your categories and your settings, and starts the app '
+          'over from setup. You will have a few seconds to undo it.',
       confirmLabel: 'Erase everything',
     );
     if (!ok) return;
@@ -541,11 +548,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final accounts = {for (final a in accBox.values) a.id: a};
     final categories = {for (final c in catBox.values) c.id: c};
     final settings = setBox.get('settings');
+    final loans = {for (final l in loanBox.values) l.id: l};
 
     await txBox.clear();
     await accBox.clear();
     await catBox.clear();
     await setBox.clear();
+    await loanBox.clear();
 
     if (!context.mounted) return;
     showUndoBar(
@@ -556,6 +565,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         await txBox.putAll(txs);
         await accBox.putAll(accounts);
         await catBox.putAll(categories);
+        await loanBox.putAll(loans);
         if (settings != null) await setBox.put('settings', settings);
       },
     );
