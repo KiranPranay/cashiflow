@@ -6,6 +6,7 @@ import 'package:hive/hive.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
+import 'package:cashi_flow/domain/models/loan_model.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
 
 class BackupService {
@@ -34,6 +35,43 @@ class BackupService {
   // BUGFIX(3): Convert a JSON value to a String while preserving genuine nulls
   // as null, so an absent/null field is never stored as the literal "null".
   String? _asStringOrNull(dynamic value) => value?.toString();
+
+  Map<String, dynamic> _loanToJson(LoanModel l) => {
+        'id': l.id,
+        'name': l.name,
+        'lender': l.lender,
+        'principal': l.principal,
+        'annualInterestRate': l.annualInterestRate,
+        'emiAmount': l.emiAmount,
+        'tenureMonths': l.tenureMonths,
+        'startDate': l.startDate.toIso8601String(),
+        'accountId': l.accountId,
+        'outstandingOverride': l.outstandingOverride,
+        'outstandingAsOf': l.outstandingAsOf?.toIso8601String(),
+        'closed': l.closed,
+        'notes': l.notes,
+      };
+
+  LoanModel _loanFromJson(dynamic l) => LoanModel(
+        id: l['id'].toString(),
+        name: l['name'].toString(),
+        lender: l['lender'].toString(),
+        principal: _asDouble(l['principal']),
+        annualInterestRate: _asDouble(l['annualInterestRate']),
+        emiAmount: _asDouble(l['emiAmount']),
+        tenureMonths: _asInt(l['tenureMonths'], fallback: 0),
+        startDate: DateTime.parse(l['startDate'].toString()),
+        accountId: _asStringOrNull(l['accountId']),
+        // Null means "work it out from the schedule", which is not the same
+        // as owing nothing, so it must not come back as zero.
+        outstandingOverride: l['outstandingOverride'] == null
+            ? null
+            : _asDouble(l['outstandingOverride']),
+        outstandingAsOf:
+            DateTime.tryParse(l['outstandingAsOf']?.toString() ?? ''),
+        closed: l['closed'] == true,
+        notes: _asStringOrNull(l['notes']),
+      );
 
   Future<bool> exportBackup() async {
     try {
@@ -80,6 +118,9 @@ class BackupService {
         'colorHex': c.colorHex,
       }).toList();
 
+      final loanList =
+          Hive.box<LoanModel>('loans').values.map(_loanToJson).toList();
+
       final setObj = setBox.get('settings');
       // Every settings field must round-trip: dropping baseBankAccountId or
       // accountHolderName here silently lost the accounts and identity the
@@ -99,6 +140,7 @@ class BackupService {
         'transactions': txList,
         'accounts': accList,
         'categories': catList,
+        'loans': loanList,
         'settings': settingsMap,
       };
 
@@ -157,6 +199,14 @@ class BackupService {
         final accBox = Hive.box<AccountModel>('accounts');
         final catBox = Hive.box<CategoryModel>('categories');
         final setBox = Hive.box<UserSettingsModel>('user_settings');
+
+        // A backup taken before loans were saved says nothing about them, which
+        // is not the same as saying there are none: the loans here are then
+        // left alone. Read before anything is cleared, so a file with a loan
+        // that cannot be read is refused while the old data is still there.
+        final List<LoanModel>? loans = payload['loans'] == null
+            ? null
+            : (payload['loans'] as List).map(_loanFromJson).toList();
 
         // Clear existing data safely
         await txBox.clear();
@@ -242,6 +292,13 @@ class BackupService {
           for (var tx in txs) {
             await txBox.put(tx.id, tx);
           }
+        }
+
+        // 5. Loans
+        if (loans != null) {
+          final loanBox = Hive.box<LoanModel>('loans');
+          await loanBox.clear();
+          await loanBox.putAll({for (final l in loans) l.id: l});
         }
 
         return true;

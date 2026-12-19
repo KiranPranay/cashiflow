@@ -49,8 +49,10 @@ object DailyBackup {
     /** How many days of copies to keep before the oldest is dropped. */
     private const val KEEP = 7
 
+    /** Every box main.dart opens; test/daily_backup_boxes_test.dart holds the two together. */
     private val BOXES = listOf(
         "transactions_v2.hive", "accounts.hive", "categories.hive", "user_settings.hive",
+        "loans.hive",
     )
 
     private const val PREFS = NotificationQueue.PREFS
