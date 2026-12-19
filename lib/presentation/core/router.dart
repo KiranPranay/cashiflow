@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cashi_flow/presentation/accounts/account_ledger_screen.dart';
+import 'package:cashi_flow/presentation/cards/cards_screen.dart';
 import 'package:cashi_flow/presentation/onboarding/onboarding_screen.dart';
 import 'package:cashi_flow/presentation/inbox/inbox_screen.dart';
 import 'package:cashi_flow/presentation/liabilities/liabilities_screen.dart';
@@ -74,6 +75,15 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/liabilities',
         parentNavigatorKey: rootNavigatorKey,
         builder: (context, state) => const LiabilitiesScreen(),
+      ),
+      GoRoute(
+        path: '/cards',
+        parentNavigatorKey: rootNavigatorKey,
+        // '/cards?tab=settings' opens on one of its tabs.
+        builder: (context, state) => CardsScreen(
+          tab: CardsTab.values.asNameMap()[state.uri.queryParameters['tab']] ??
+              CardsTab.overview,
+        ),
       ),
       GoRoute(
         path: '/settings',
