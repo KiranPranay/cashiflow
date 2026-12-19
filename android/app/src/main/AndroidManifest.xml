@@ -10,6 +10,13 @@
     <uses-permission android:name="dev.taracore.permission.BIND_INFERENCE" />
 
     <!--
+      For Card Ledger's statement sync only: it fetches the user's own card
+      statements from the Gmail script they set up, and does nothing until they
+      have. Payment notifications are still read and sorted on the phone.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!--
       AICore's library declares minSdk 31. It is an optional backend, so rather
       than raising the floor for everyone we let it merge and check the API level
       before touching any of its classes (see LocalAiBridge.aiCoreSupported).

@@ -11,6 +11,7 @@ import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
 import 'package:cashi_flow/core/money.dart';
 import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
+import 'package:cashi_flow/domain/providers/card_ledger_provider.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/data/services/background_screening.dart';
@@ -311,6 +312,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     subtitle: const Text('Bring your data back from a saved file'),
                     onTap: () => _confirmImport(context, ref),
                   ),
+                  Divider(height: 1, color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.5)),
+                  // Card Ledger keeps its own file and its own backups, so
+                  // none of the copies above hold it. Said here, where someone
+                  // would otherwise believe they had saved everything.
+                  ListTile(
+                    leading: const Icon(Icons.credit_card, color: Colors.indigo),
+                    title: const Text('Card bills backup', style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: const Text('Kept separately. The copies above do not include it'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => context.push('/cards?tab=settings'),
+                  ),
                 ]),
                 
                 const SizedBox(height: 48),
@@ -527,6 +539,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   void _confirmWipe(BuildContext context, WidgetRef ref) async {
+    final cards = ref.read(cardLedgerProvider);
+    if (cards.syncing) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Card statements are being read. Try again when that finishes.')),
+      );
+      return;
+    }
     final txBox = Hive.box<TransactionModel>('transactions_v2');
     final accBox = Hive.box<AccountModel>('accounts');
     final catBox = Hive.box<CategoryModel>('categories');
@@ -537,8 +556,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       context,
       title: 'Erase everything?',
       message: 'This clears all ${txBox.length} transactions, your accounts, '
-          'your loans, your categories and your settings, and starts the app '
-          'over from setup. You will have a few seconds to undo it.',
+          'your loans, your categories, your settings and your card bills, '
+          'and starts the app over from setup. Card backup files already saved are kept. You '
+          'will have a few seconds to undo it.',
       confirmLabel: 'Erase everything',
     );
     if (!ok) return;
@@ -550,6 +570,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final settings = setBox.get('settings');
     final loans = {for (final l in loanBox.values) l.id: l};
 
+    final restoreCards = await eraseCardLedger(cards);
     await txBox.clear();
     await accBox.clear();
     await catBox.clear();
@@ -562,6 +583,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       message: 'Everything erased.',
       window: const Duration(seconds: 10),
       onUndo: () async {
+        restoreCards();
         await txBox.putAll(txs);
         await accBox.putAll(accounts);
         await catBox.putAll(categories);

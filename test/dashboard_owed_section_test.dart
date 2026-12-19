@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:card_ledger/card_ledger.dart'
+    show CardLedgerController, MemoryLedgerStorage;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +12,7 @@ import 'package:cashi_flow/domain/models/loan_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
+import 'package:cashi_flow/domain/providers/card_ledger_provider.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/domain/providers/last_scan_provider.dart';
 import 'package:cashi_flow/domain/providers/loan_providers.dart';
@@ -69,6 +72,9 @@ void main() {
             .overrideWith((ref) => Stream.value(const <CategoryModel>[])),
         userSettingsStreamProvider
             .overrideWith((ref) => Stream.value(UserSettingsModel())),
+        // Card Ledger reads a file of its own, which a test has none of.
+        cardLedgerProvider.overrideWith(
+            (ref) => CardLedgerController(storage: MemoryLedgerStorage())..load()),
         // The label ticks every 30s on its own; a test that leaves that
         // running fails on a pending timer.
         clockTickProvider.overrideWith((ref) => const Stream<DateTime>.empty()),
