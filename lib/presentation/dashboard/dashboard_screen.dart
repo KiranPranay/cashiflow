@@ -17,6 +17,7 @@ import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
 import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
 import 'package:cashi_flow/domain/shared_limits.dart';
+import 'package:cashi_flow/presentation/cards/card_dues_section.dart';
 import 'package:cashi_flow/presentation/shared/transaction_editor_dialog.dart';
 import 'package:cashi_flow/presentation/shared/last_scanned_label.dart';
 import 'package:cashi_flow/data/services/notification_service.dart';
@@ -103,6 +104,9 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
               child: _buildOwedSection(
                   accountsAsync, transactionsAsync, loans),
             ),
+
+            // Card bills: what the card statements ask for, from Card Ledger.
+            const SliverToBoxAdapter(child: CardDuesSection()),
 
             // Recent Activity Section
             const SliverToBoxAdapter(
