@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Card Ledger statement engine</title>
+<!-- Order matters: the worker script first, so pdf.js runs it in-page
+     (no Worker from a file URL), then pdf.js, the parsers, the glue. -->
+<script src="pdf.worker.min.js"></script>
+<script src="pdf.min.js"></script>
+<script src="parsers.js"></script>
+<script src="engine.js"></script>
+</head>
+<body></body>
+</html>
