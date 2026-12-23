@@ -104,7 +104,8 @@ Cashi Flow, from the terminal.
       --limit <n>          stop after n rows; transactions_v2 only
   reversals               list charges the merchant put straight back
       --fix               mark both lines so neither counts
-  apply <file.json>       upsert loans and patch accounts in the local copy
+  apply <file.json>       upsert loans, create or patch accounts and
+                          categories, and refile transactions
   push                    stop the app, copy the boxes back, leave it stopped
       --force             push even though the phone changed since the pull,
                           throwing away whatever it recorded in between
@@ -379,6 +380,17 @@ Future<void> _apply(String path) async {
     final box = await _open<AccountModel>('accounts');
     for (final raw in accounts) {
       if (raw is! Map<String, dynamic>) _fail('Each account must be an object.');
+      // No id at all means a new account. A missing id is the only way to
+      // ask for one, so an id with a typo in it cannot quietly create a
+      // second copy of a card that already exists.
+      if (!raw.containsKey('id')) {
+        final made = _newAccount(raw, _freeAccountId(box));
+        await box.put(made.id, made);
+        stdout.writeln('+ account ${made.id}  ${made.name}'
+            '${_accountNote(made)}');
+        touched++;
+        continue;
+      }
       final id = raw['id'];
       if (id is! String) _fail('An account patch needs its "id".');
       final current = box.get(id);
@@ -684,6 +696,56 @@ CategoryModel _patchCategory(CategoryModel current, Map<String, dynamic> patch) 
 /// Only the fields named in [patch] move. Everything else on the account —
 /// above all its opening balance, which every displayed figure is derived
 /// from — is left exactly as the phone had it.
+String _freeAccountId(Box<AccountModel> box) {
+  var n = DateTime.now().millisecondsSinceEpoch;
+  while (box.containsKey(n.toString())) {
+    n++;
+  }
+  return n.toString();
+}
+
+/// A new account from a changes file.
+///
+/// "balance" is deliberately not accepted: it is the legacy stored total that
+/// nothing reads any more. What a new account needs is its opening balance,
+/// and for a card that is the credit still available — a card drawn to its
+/// limit opens at zero, and `owedOn` works the debt out from the limit.
+AccountModel _newAccount(Map<String, dynamic> raw, String id) {
+  final name = raw['name'];
+  final type = raw['type'];
+  if (name is! String || name.trim().isEmpty) {
+    _fail('A new account needs a "name".');
+  }
+  if (type is! String || !_accountTypes.contains(type)) {
+    _fail('A new account needs a "type", one of: ${_accountTypes.join(', ')}.');
+  }
+  final opening = (raw['openingBalance'] as num?)?.toDouble() ?? 0;
+  return AccountModel(
+    id: id,
+    name: name.trim(),
+    type: type,
+    balance: opening,
+    openingBalance: opening,
+    openingBalanceDate: raw['openingBalanceDate'] == null
+        ? null
+        : DateTime.parse(raw['openingBalanceDate'] as String),
+    creditLimit: (raw['creditLimit'] as num?)?.toDouble() ?? 0,
+    limitGroup: (raw['limitGroup'] as String?)?.trim(),
+    statementDay: (raw['statementDay'] as num?)?.toInt(),
+  );
+}
+
+const _accountTypes = ['Bank', 'Credit', 'Wallet', 'Cash'];
+
+/// A short tail for the log line, so a card says what it owes on creation
+/// rather than only what it has left.
+String _accountNote(AccountModel a) {
+  if (a.type != 'Credit' || a.creditLimit <= 0) return '';
+  final owed = a.creditLimit - a.openingBalance;
+  return '  [limit ${a.creditLimit.toStringAsFixed(0)}, '
+      'owing ${owed.toStringAsFixed(0)}]';
+}
+
 AccountModel _patchAccount(AccountModel current, Map<String, dynamic> patch) {
   var next = current;
   if (patch.containsKey('name')) {
