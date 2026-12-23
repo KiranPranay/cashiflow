@@ -4,12 +4,14 @@ import 'package:go_router/go_router.dart';
 import 'package:hive/hive.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
+import 'package:cashi_flow/domain/models/loan_model.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
 import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
 import 'package:cashi_flow/core/money.dart';
 import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
+import 'package:cashi_flow/domain/providers/card_ledger_provider.dart';
 import 'package:cashi_flow/domain/providers/transaction_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
 import 'package:cashi_flow/data/services/background_screening.dart';
@@ -310,6 +312,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     subtitle: const Text('Bring your data back from a saved file'),
                     onTap: () => _confirmImport(context, ref),
                   ),
+                  Divider(height: 1, color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.5)),
+                  // Card Ledger keeps its own file and its own backups, so
+                  // none of the copies above hold it. Said here, where someone
+                  // would otherwise believe they had saved everything.
+                  ListTile(
+                    leading: const Icon(Icons.credit_card, color: Colors.indigo),
+                    title: const Text('Card bills backup', style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: const Text('Kept separately. The copies above do not include it'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => context.push('/cards?tab=settings'),
+                  ),
                 ]),
                 
                 const SizedBox(height: 48),
@@ -471,13 +484,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final accBox = Hive.box<AccountModel>('accounts');
     final catBox = Hive.box<CategoryModel>('categories');
     final setBox = Hive.box<UserSettingsModel>('user_settings');
+    final loanBox = Hive.box<LoanModel>('loans');
 
     final ok = await confirmDelete(
       context,
       title: 'Replace your data with a backup?',
       message: 'Everything in the app right now — ${txBox.length} transactions, '
           'your accounts, categories and settings — is replaced by what is in '
-          'the backup file you pick. You will have a few seconds to undo it.',
+          'the backup file you pick. Loans are replaced too, if the backup '
+          'has them. You will have a few seconds to undo it.',
       confirmLabel: 'Choose a file',
     );
     if (!ok) return;
@@ -487,6 +502,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final accounts = {for (final a in accBox.values) a.id: a};
     final categories = {for (final c in catBox.values) c.id: c};
     final settings = setBox.get('settings');
+    final loans = {for (final l in loanBox.values) l.id: l};
 
     if (context.mounted) {
       ScaffoldMessenger.of(context)
@@ -511,9 +527,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         await accBox.clear();
         await catBox.clear();
         await setBox.clear();
+        await loanBox.clear();
         await txBox.putAll(txs);
         await accBox.putAll(accounts);
         await catBox.putAll(categories);
+        await loanBox.putAll(loans);
         if (settings != null) await setBox.put('settings', settings);
       },
     );
@@ -521,17 +539,26 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   void _confirmWipe(BuildContext context, WidgetRef ref) async {
+    final cards = ref.read(cardLedgerProvider);
+    if (cards.syncing) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Card statements are being read. Try again when that finishes.')),
+      );
+      return;
+    }
     final txBox = Hive.box<TransactionModel>('transactions_v2');
     final accBox = Hive.box<AccountModel>('accounts');
     final catBox = Hive.box<CategoryModel>('categories');
     final setBox = Hive.box<UserSettingsModel>('user_settings');
+    final loanBox = Hive.box<LoanModel>('loans');
 
     final ok = await confirmDelete(
       context,
       title: 'Erase everything?',
       message: 'This clears all ${txBox.length} transactions, your accounts, '
-          'your categories and your settings, and starts the app over from '
-          'setup. You will have a few seconds to undo it.',
+          'your loans, your categories, your settings and your card bills, '
+          'and starts the app over from setup. Card backup files already saved are kept. You '
+          'will have a few seconds to undo it.',
       confirmLabel: 'Erase everything',
     );
     if (!ok) return;
@@ -541,11 +568,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final accounts = {for (final a in accBox.values) a.id: a};
     final categories = {for (final c in catBox.values) c.id: c};
     final settings = setBox.get('settings');
+    final loans = {for (final l in loanBox.values) l.id: l};
 
+    final restoreCards = await eraseCardLedger(cards);
     await txBox.clear();
     await accBox.clear();
     await catBox.clear();
     await setBox.clear();
+    await loanBox.clear();
 
     if (!context.mounted) return;
     showUndoBar(
@@ -553,9 +583,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       message: 'Everything erased.',
       window: const Duration(seconds: 10),
       onUndo: () async {
+        restoreCards();
         await txBox.putAll(txs);
         await accBox.putAll(accounts);
         await catBox.putAll(categories);
+        await loanBox.putAll(loans);
         if (settings != null) await setBox.put('settings', settings);
       },
     );

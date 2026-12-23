@@ -1,0 +1,36 @@
+name: card_ledger
+description: >-
+  Card Ledger as a reusable Flutter module: credit-card dues, transactions,
+  cashback and limits for many cards, stored locally on the device. Reads and
+  writes the same JSON backup format as the Card Ledger web app.
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.9.2
+  flutter: ">=3.35.0"
+
+# Kept deliberately small so a host app (e.g. Cashi Flow) can add this package
+# without version clashes: no state-management, routing or database packages.
+dependencies:
+  flutter:
+    sdk: flutter
+  local_auth: ^3.0.1
+  path_provider: ^2.1.5
+  webview_flutter: ^4.13.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  assets:
+    # The statement reader: pdf.js 3.11.174 (Apache-2.0, bundled for offline
+    # use) and the web app's parsers, extracted by tools/extract_parsers.mjs.
+    - assets/statement/
+    # Card-network logos, when their files are present (see the README there);
+    # a network without one keeps its text wordmark.
+    - assets/logos/
+    # The app icon, for the lock screen.
+    - assets/brand/

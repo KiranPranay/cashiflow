@@ -50,6 +50,9 @@ dependencies:
   share_plus: ^12.0.2
   shared_preferences: ^2.3.2
   excel: ^4.0.6
+  # Credit card statements, dues and cashback, as a module of its own.
+  card_ledger:
+    path: packages/card_ledger
 
 dev_dependencies:
   flutter_test:
