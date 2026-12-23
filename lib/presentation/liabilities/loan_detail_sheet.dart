@@ -127,7 +127,15 @@ class LoanDetailSheet extends StatelessWidget {
           _Fact(
               label: 'Instalment',
               value: formatMoney(standing.instalment, withPaise: false)),
-          _Fact(label: 'Term', value: '${loan.tenureMonths} months'),
+          // A loan with no term is not a loan of zero months. An
+          // interest-only arrangement — a standing charge that runs until the
+          // principal is repaid in its own time — has no instalment count to
+          // report, and printing "0 months" reads as a loan that is over.
+          _Fact(
+              label: 'Term',
+              value: loan.tenureMonths > 0
+                  ? '${loan.tenureMonths} months'
+                  : 'No fixed term'),
           _Fact(label: 'First instalment', value: formatDay(loan.startDate)),
           if (!standing.isSettled)
             _Fact(label: 'Left to run', value: standing.remainingTenureLabel),
@@ -135,7 +143,11 @@ class LoanDetailSheet extends StatelessWidget {
             _Fact(label: 'Next due', value: formatDay(standing.nextDue!)),
           if (standing.lastDue != null)
             _Fact(label: 'Last instalment', value: formatDay(standing.lastDue!)),
-          if (standing.interestRemaining > 0)
+          // Only meaningful on a loan that ends. When the instalment barely
+          // covers the interest the schedule runs to its hard stop rather
+          // than to a payoff, and the total it accumulates on the way is an
+          // artefact of that stop, not a figure the user will ever pay.
+          if (standing.settles && standing.interestRemaining > 0)
             _Fact(
                 label: 'Interest still to pay',
                 value: formatMoney(standing.interestRemaining,

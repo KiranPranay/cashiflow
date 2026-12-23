@@ -113,4 +113,50 @@ void main() {
     expect(
         find.textContaining('never clear the debt'), findsOneWidget);
   });
+
+  // An interest-only arrangement: a standing charge that runs until the
+  // principal is repaid in its own time, with no instalment count and no end
+  // date. 2% a month on 28,500 is 570, and 500 is what is actually charged.
+  LoanModel nithin() => LoanModel(
+        id: 'nithin',
+        name: 'Borrowed from Nithin',
+        lender: 'Nithin',
+        principal: 28500,
+        annualInterestRate: 24,
+        emiAmount: 500,
+        tenureMonths: 0,
+        startDate: DateTime(2027, 1, 23),
+      );
+
+  testWidgets('a loan with no term does not claim to be over', (tester) async {
+    await pump(tester, nithin());
+
+    expect(find.text('No fixed term'), findsOneWidget);
+    expect(find.text('0 months'), findsNothing,
+        reason: 'no term is not a term of nothing');
+    expect(find.textContaining('never clear the debt'), findsOneWidget);
+  });
+
+  testWidgets('interest still to pay is not invented for a loan that never '
+      'ends', (tester) async {
+    // The instalment a hair above the interest: the schedule runs to its hard
+    // stop rather than to a payoff, and whatever interest it piles up on the
+    // way is an artefact of that stop.
+    await pump(
+      tester,
+      LoanModel(
+        id: 'sliver',
+        name: 'Barely covering the interest',
+        lender: 'Nithin',
+        principal: 28500,
+        annualInterestRate: 21.0526,
+        emiAmount: 500,
+        tenureMonths: 0,
+        startDate: DateTime(2027, 1, 23),
+      ),
+    );
+
+    expect(find.text('Interest still to pay'), findsNothing);
+    expect(find.textContaining('never clear the debt'), findsOneWidget);
+  });
 }
