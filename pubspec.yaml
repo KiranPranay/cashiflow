@@ -54,7 +54,7 @@ dependencies:
   card_ledger:
     git:
       url: https://github.com/sainithin3112/card_ledger_flutter.git
-      ref: v0.1.0
+      ref: v0.1.1
 
 dev_dependencies:
   flutter_test:
