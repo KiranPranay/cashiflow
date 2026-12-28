@@ -34,6 +34,7 @@ import 'dart:io';
 
 import 'package:hive/hive.dart';
 
+import 'package:cashi_flow/domain/balance.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/loan_model.dart';
@@ -72,6 +73,12 @@ Future<void> main(List<String> args) async {
         await _show(args.skip(1).toList());
       case 'reversals':
         await _reversals(fix: args.contains('--fix'));
+      case 'rotate':
+        await _rotate(
+          rate: double.tryParse(_option(args, '--rate') ?? '') ?? 2.0,
+          on: _option(args, '--on'),
+          apply: args.contains('--apply'),
+        );
       case 'apply':
         if (args.length < 2) _fail('apply needs a JSON file.');
         await _apply(args[1]);
@@ -104,6 +111,11 @@ Cashi Flow, from the terminal.
       --limit <n>          stop after n rows; transactions_v2 only
   reversals               list charges the merchant put straight back
       --fix               mark both lines so neither counts
+  rotate                  the month's rotation charge on every card held by
+                          somebody else, worked out from what each owes now
+      --rate <percent>    what the rotator takes; 2 unless said otherwise
+      --on <YYYY-MM-DD>   the day to date it; today unless said otherwise
+      --apply             write the charges; without it nothing is changed
   apply <file.json>       upsert loans, create or patch accounts and
                           categories, and refile transactions
   push                    stop the app, copy the boxes back, leave it stopped
@@ -609,6 +621,112 @@ String _freeCategoryId(Box<CategoryModel> box) {
 }
 
 /// The value after `name` on the command line, or null when it is absent.
+/// The id of the category rotation charges are filed under.
+///
+/// Looked up by name rather than hard-coded by id so the command works on a
+/// phone where the category was created separately, and fails loudly rather
+/// than filing real money under a guess.
+const _rotationChargeCategory = 'Card rotation charges';
+
+/// This month's rotation charge on every card somebody else holds.
+///
+/// A card being rotated is paid off by swiping it and handing the cash
+/// straight back to the bank. The rotator keeps a percentage, and when that
+/// percentage is not paid in cash it is drawn on the same card — so the
+/// outstanding does not stay still, it grows by the charge every cycle. The
+/// ledger can only show that if the charge is written down, which is what
+/// this does: one expense per card, on the card, for its share.
+///
+/// Worked out from what each card owes *now* rather than from a stored
+/// figure, because the charge compounds: last month's charge is part of this
+/// month's balance and so is itself charged on.
+///
+/// Nothing is written without --apply, and a card already charged in the
+/// month being dated is skipped. Running it twice is the obvious way to do
+/// real damage here, and the obvious mistake to make.
+Future<void> _rotate({
+  required double rate,
+  String? on,
+  required bool apply,
+}) async {
+  if (rate <= 0 || rate > 100) _fail('--rate must be a percentage above 0.');
+  final when = on == null ? DateTime.now() : DateTime.tryParse(on);
+  if (when == null) _fail('--on must be a date like 2027-01-31.');
+
+  final accounts = await _open<AccountModel>('accounts');
+  final categories = await _open<CategoryModel>('categories');
+  final txBox = await _open<TransactionModel>('transactions_v2');
+  final all = txBox.values.toList();
+
+  final category = categories.values.firstWhere(
+    (c) => c.name.trim().toLowerCase() == _rotationChargeCategory.toLowerCase(),
+    orElse: () => _fail('No "$_rotationChargeCategory" category on the phone. '
+        'Make it first, and mark it as a charge for handling money.'),
+  );
+
+  final held = [
+    for (final a in accounts.values)
+      if (!a.isOwnCard && a.type == 'Credit' && a.creditLimit > 0) a
+  ]..sort((a, b) => a.name.compareTo(b.name));
+  if (held.isEmpty) {
+    stdout.writeln('No cards held by anybody else. Nothing to charge.');
+    return;
+  }
+
+  var total = 0.0;
+  var written = 0;
+  for (final card in held) {
+    // the app's own derivation, so the terminal and the screen agree
+    final owed = owedOn(card, all) ?? 0;
+    final charge = (owed * rate / 100 * 100).round() / 100;
+    final already = all.any((t) =>
+        t.accountId == card.id &&
+        t.categoryId == category.id &&
+        t.status != 'cancelled' &&
+        t.timestamp.year == when.year &&
+        t.timestamp.month == when.month);
+    if (already) {
+      stdout.writeln('- ${card.name.padRight(24)} '
+          'already charged in ${when.year}-${_two(when.month)}, left alone');
+      continue;
+    }
+    total += charge;
+    stdout.writeln('${apply ? '+' : ' '} ${card.name.padRight(24)} '
+        'owes ${owed.toStringAsFixed(2).padLeft(10)} '
+        '-> charge ${charge.toStringAsFixed(2).padLeft(8)} '
+        '-> owes ${(owed + charge).toStringAsFixed(2).padLeft(10)}'
+        '${(card.heldBy ?? '').isEmpty ? '' : '  [${card.heldBy}]'}');
+    if (!apply) continue;
+    final id = 'rotation-${card.id}-${when.year}${_two(when.month)}';
+    await txBox.put(
+      id,
+      TransactionModel(
+        id: id,
+        amount: charge,
+        timestamp: DateTime(when.year, when.month, when.day, 12),
+        title: '${rate.toStringAsFixed(rate == rate.roundToDouble() ? 0 : 2)}% '
+            'rotation charge',
+        type: 'Expense',
+        accountId: card.id,
+        categoryId: category.id,
+        description: 'Charged for rotating this card and drawn on the card '
+            'itself, so the outstanding goes up by it.',
+      ),
+    );
+    written++;
+  }
+  await txBox.flush();
+
+  stdout.writeln('');
+  stdout.writeln('${held.length} card(s) held by somebody else; '
+      '${rate.toStringAsFixed(2)}% comes to ${total.toStringAsFixed(2)}.');
+  stdout.writeln(apply
+      ? '$written charge(s) written to the working copy. Run push to send them.'
+      : 'Nothing was changed. Pass --apply to write these.');
+}
+
+String _two(int n) => n.toString().padLeft(2, '0');
+
 String? _option(List<String> args, String name) {
   final at = args.indexOf(name);
   if (at < 0) return null;
