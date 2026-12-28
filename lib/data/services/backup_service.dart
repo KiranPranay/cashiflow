@@ -90,6 +90,8 @@ class BackupService {
         creditLimit: _asDouble(a['creditLimit']),
         limitGroup: _asStringOrNull(a['limitGroup']),
         statementDay: (a['statementDay'] as num?)?.toInt(),
+        heldBy: _asStringOrNull(a['heldBy']),
+        dueDay: (a['dueDay'] as num?)?.toInt(),
         iconName: a['iconName'].toString(),
         colorHex: _asInt(a['colorHex'], fallback: 0xFFAAAAAA),
       );
@@ -186,6 +188,8 @@ class BackupService {
         'creditLimit': a.creditLimit,
         'limitGroup': a.limitGroup,
         'statementDay': a.statementDay,
+        'heldBy': a.heldBy,
+        'dueDay': a.dueDay,
         'iconName': a.iconName,
         // BUGFIX(2): emit colorHex as a raw int so it round-trips via _asInt().
         'colorHex': a.colorHex,

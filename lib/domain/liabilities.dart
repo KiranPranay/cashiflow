@@ -150,7 +150,13 @@ List<Liability> cardLiabilities(
       // A card paid ahead of itself shows nothing owed rather than a negative
       // debt; the credit sitting on it is not money the user is liable for.
       outstanding: owed < 0 ? 0 : owed,
-      subtitle: 'Credit card',
+      // A card held by somebody else is still the user's debt, and it reads as
+      // one — but it says whose card it is, because "pay this by the 20th"
+      // means something different when the card is not yours.
+      subtitle: account.isOwnCard
+          ? 'Credit card'
+          : "${account.heldBy!.trim()}'s card",
+      lender: account.isOwnCard ? null : account.heldBy!.trim(),
       creditLimit: shared ? poolLimitOf(members) : account.creditLimit,
       utilisation: shared
           ? poolUtilisation(members, transactions)
@@ -164,6 +170,10 @@ List<Liability> cardLiabilities(
           asOf == null ? null : nextStatementOn(account.statementDay, asOf),
       daysToNextStatement:
           asOf == null ? null : daysToStatement(account.statementDay, asOf),
+      // A card's due day makes it join "what is due next" on the same footing
+      // as a loan instalment, which is the only way a borrowed card gets
+      // noticed before the date rather than after it.
+      nextDue: asOf == null ? null : nextDueOn(account.dueDay, asOf),
     ));
   }
   return out;
@@ -220,6 +230,49 @@ List<Liability> liabilitiesFrom({
     ...loanLiabilities(loans, asOf),
   ]..sort((a, b) => b.outstanding.compareTo(a.outstanding));
   return all;
+}
+
+/// Everyone the user owes money to by name, and what each is owed.
+///
+/// Debts to one person arrive in different shapes — a loan on paper, a card of
+/// theirs being rotated, three more cards beside it — and each shape is shown
+/// on its own elsewhere. Somebody who borrows this way needs the other figure
+/// too: not "what do I owe on the Amazon Pay card" but "what do I owe Nithin",
+/// which is the number that decides whether the arrangement is still sane.
+///
+/// Keyed by the name as entered, with the dearest first. Debts with no name
+/// against them — the user's own cards, a loan with no lender — are left out
+/// rather than pooled under a blank, since the total of those is simply what
+/// is owed overall.
+List<({String who, double owed, int debts})> owedByPerson(
+  Iterable<Liability> liabilities,
+) {
+  final totals = <String, ({double owed, int debts})>{};
+  for (final l in liabilities) {
+    final who = l.lender?.trim() ?? '';
+    if (who.isEmpty) continue;
+    final at = totals[who];
+    totals[who] = (
+      owed: (at?.owed ?? 0) + l.outstanding,
+      debts: (at?.debts ?? 0) + 1,
+    );
+  }
+  final out = [
+    for (final e in totals.entries)
+      (who: e.key, owed: e.value.owed, debts: e.value.debts)
+  ];
+  out.sort((a, b) => b.owed.compareTo(a.owed));
+  return out;
+}
+
+/// What one person is owed across every shape of debt, or 0 when none.
+double owedTo(String who, Iterable<Liability> liabilities) {
+  final want = who.trim().toLowerCase();
+  var total = 0.0;
+  for (final l in liabilities) {
+    if ((l.lender?.trim().toLowerCase() ?? '') == want) total += l.outstanding;
+  }
+  return total;
 }
 
 /// The total owed across everything in [liabilities].

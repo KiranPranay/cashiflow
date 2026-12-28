@@ -41,9 +41,12 @@ List<AccountModel> limitPoolMembers(
 ) {
   final key = limitPoolOf(account);
   if (key == null) return [account];
+  // Two people can both label a pool "Axis" without sharing a rupee of it, so
+  // the holder is part of what makes a pool, not just the label.
+  final who = (account.heldBy ?? '').trim();
   final members = [
     for (final a in accounts)
-      if (limitPoolOf(a) == key) a
+      if (limitPoolOf(a) == key && (a.heldBy ?? '').trim() == who) a
   ];
   if (members.every((a) => a.id != account.id)) members.add(account);
   members.sort((a, b) => a.name.compareTo(b.name));
@@ -126,12 +129,17 @@ double? availableCreditFor(
   return poolAvailable(members, transactions);
 }
 
-/// Every sanctioned limit, each pool counted once.
+/// Every sanctioned limit the user holds, each pool counted once.
+///
+/// A card borrowed from somebody else is left out. The debt on it is the
+/// user's and is counted everywhere debt is counted, but the limit is not
+/// theirs to spend against, and adding it here would tell someone they have
+/// headroom that the cardholder could withdraw tomorrow.
 double totalCreditLimit(Iterable<AccountModel> accounts) {
   final seen = <String>{};
   var total = 0.0;
   for (final a in accounts) {
-    if (!isCreditAccount(a) || a.creditLimit <= 0) continue;
+    if (!isCreditAccount(a) || a.creditLimit <= 0 || !a.isOwnCard) continue;
     final key = limitPoolOf(a);
     if (key == null) {
       total += a.creditLimit;

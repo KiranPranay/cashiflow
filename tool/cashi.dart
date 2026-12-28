@@ -732,6 +732,8 @@ AccountModel _newAccount(Map<String, dynamic> raw, String id) {
     creditLimit: (raw['creditLimit'] as num?)?.toDouble() ?? 0,
     limitGroup: (raw['limitGroup'] as String?)?.trim(),
     statementDay: (raw['statementDay'] as num?)?.toInt(),
+    heldBy: (raw['heldBy'] as String?)?.trim(),
+    dueDay: (raw['dueDay'] as num?)?.toInt(),
   );
 }
 
@@ -742,8 +744,11 @@ const _accountTypes = ['Bank', 'Credit', 'Wallet', 'Cash'];
 String _accountNote(AccountModel a) {
   if (a.type != 'Credit' || a.creditLimit <= 0) return '';
   final owed = a.creditLimit - a.openingBalance;
+  final who = (a.heldBy ?? '').trim();
   return '  [limit ${a.creditLimit.toStringAsFixed(0)}, '
-      'owing ${owed.toStringAsFixed(0)}]';
+      'owing ${owed.toStringAsFixed(0)}'
+      "${who.isEmpty ? '' : ', $who\'s card'}"
+      "${a.dueDay == null ? '' : ', due on the ${a.dueDay}'}]";
 }
 
 AccountModel _patchAccount(AccountModel current, Map<String, dynamic> patch) {
@@ -758,13 +763,19 @@ AccountModel _patchAccount(AccountModel current, Map<String, dynamic> patch) {
     next = next.copyWith(
         openingBalance: (patch['openingBalance'] as num).toDouble());
   }
-  // These two are nullable, and null here means "clear it" rather than
-  // "leave it", which is why they do not go through copyWith.
+  // These are nullable, and null here means "clear it" rather than "leave
+  // it", which is why they do not go through copyWith.
   if (patch.containsKey('limitGroup')) {
     next = next.copyWithLimitGroup((patch['limitGroup'] as String?)?.trim());
   }
   if (patch.containsKey('statementDay')) {
     next = next.copyWithStatementDay((patch['statementDay'] as num?)?.toInt());
+  }
+  if (patch.containsKey('heldBy')) {
+    next = next.copyWithHeldBy((patch['heldBy'] as String?)?.trim());
+  }
+  if (patch.containsKey('dueDay')) {
+    next = next.copyWithDueDay((patch['dueDay'] as num?)?.toInt());
   }
   return next;
 }

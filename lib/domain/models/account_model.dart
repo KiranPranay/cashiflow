@@ -60,6 +60,28 @@ class AccountModel extends HiveObject {
   @HiveField(10)
   final int? statementDay;
 
+  /// Whose card this is, when it is not the user's own.
+  ///
+  /// Somebody who rotates a friend's cards owes real money on them and must
+  /// see it in what they owe — but the limits on those cards are not theirs.
+  /// Counting that headroom as the user's own would overstate what they can
+  /// still spend, which is the one figure a person in that position must not
+  /// get wrong.
+  ///
+  /// Null, or blank, means the card is the user's. A name here means the debt
+  /// is still the user's but the card, and its limit, belong to that person.
+  @HiveField(11)
+  final String? heldBy;
+
+  /// The day of the month the card's payment is due, 1–31.
+  ///
+  /// The other date a card has. [statementDay] decides which bill a purchase
+  /// lands on; this one is the date money must actually leave by, and it is
+  /// the one that costs money to miss. Null on a card whose due day has not
+  /// been recorded, and on everything that is not a card.
+  @HiveField(12)
+  final int? dueDay;
+
   AccountModel({
     required this.id,
     required this.name,
@@ -70,9 +92,14 @@ class AccountModel extends HiveObject {
     this.creditLimit = 0.0,
     this.limitGroup,
     this.statementDay,
+    this.heldBy,
+    this.dueDay,
     this.colorHex = 0xFFAAAAAA,
     this.iconName = 'account_balance',
   });
+
+  /// Whether the card is the user's own, rather than one they borrow.
+  bool get isOwnCard => (heldBy ?? '').trim().isEmpty;
 
   AccountModel copyWith({
     String? id,
@@ -84,6 +111,8 @@ class AccountModel extends HiveObject {
     double? creditLimit,
     String? limitGroup,
     int? statementDay,
+    String? heldBy,
+    int? dueDay,
     int? colorHex,
     String? iconName,
   }) {
@@ -97,6 +126,8 @@ class AccountModel extends HiveObject {
       creditLimit: creditLimit ?? this.creditLimit,
       limitGroup: limitGroup ?? this.limitGroup,
       statementDay: statementDay ?? this.statementDay,
+      heldBy: heldBy ?? this.heldBy,
+      dueDay: dueDay ?? this.dueDay,
       colorHex: colorHex ?? this.colorHex,
       iconName: iconName ?? this.iconName,
     );
@@ -104,21 +135,31 @@ class AccountModel extends HiveObject {
 
   /// Sets — or with null clears — the shared-limit label.
   AccountModel copyWithLimitGroup(String? group) =>
-      _copyExactly(limitGroup: group, statementDay: statementDay);
+      _copyExactly(limitGroup: group, statementDay: statementDay, heldBy: heldBy, dueDay: dueDay);
 
   /// Sets — or with null clears — the day the card's bill is generated.
   AccountModel copyWithStatementDay(int? day) =>
-      _copyExactly(limitGroup: limitGroup, statementDay: day);
+      _copyExactly(limitGroup: limitGroup, statementDay: day, heldBy: heldBy, dueDay: dueDay);
+
+  /// Sets — or with null clears — whose card this is.
+  AccountModel copyWithHeldBy(String? who) =>
+      _copyExactly(limitGroup: limitGroup, statementDay: statementDay, heldBy: who, dueDay: dueDay);
+
+  /// Sets — or with null clears — the day the card's payment is due.
+  AccountModel copyWithDueDay(int? day) =>
+      _copyExactly(limitGroup: limitGroup, statementDay: statementDay, heldBy: heldBy, dueDay: day);
 
   /// A copy in which the nullable card fields are stated outright.
   ///
-  /// [copyWith] cannot clear either of them: it reads null as "leave it
-  /// alone", so there would be no way to take a card back out of a pool or to
-  /// forget a billing day once it had been recorded. Both are required here so
-  /// that a caller has to say what happens to each.
+  /// [copyWith] cannot clear any of them: it reads null as "leave it alone",
+  /// so there would be no way to take a card back out of a pool, to forget a
+  /// billing day once it had been recorded, or to hand a borrowed card back.
+  /// All are required here so that a caller has to say what happens to each.
   AccountModel _copyExactly({
     required String? limitGroup,
     required int? statementDay,
+    required String? heldBy,
+    required int? dueDay,
   }) =>
       AccountModel(
         id: id,
@@ -131,6 +172,8 @@ class AccountModel extends HiveObject {
         creditLimit: creditLimit,
         limitGroup: limitGroup,
         statementDay: statementDay,
+        heldBy: heldBy,
+        dueDay: dueDay,
         colorHex: colorHex,
         iconName: iconName,
       );

@@ -36,6 +36,17 @@ DateTime? nextStatementOn(int? day, DateTime asOf) {
   return _dayIn(nextMonth.year, nextMonth.month, wanted);
 }
 
+/// A payment-due day that can exist, or null.
+int? validDueDay(int? day) => (day == null || day < 1 || day > 31) ? null : day;
+
+/// The next date the card's payment is due, on or after [asOf].
+///
+/// The other half of the cycle this library opens by describing. Money due
+/// today still has to leave today, so the day itself counts as still to come,
+/// exactly as a statement cut today does. Null when no day is recorded.
+DateTime? nextDueOn(int? day, DateTime asOf) =>
+    nextStatementOn(validDueDay(day), asOf);
+
 /// How many whole days until the bill is cut: 0 when it is cut today.
 ///
 /// Null when no day is recorded, which is not the same as zero — "no bill date
