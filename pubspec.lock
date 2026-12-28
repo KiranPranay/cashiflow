@@ -125,11 +125,11 @@ packages:
     dependency: "direct main"
     description:
       path: "."
-      ref: "v0.1.0"
-      resolved-ref: bc9838ba00c9ae7b7c158c68d616f7de0b3520fa
+      ref: "v0.1.1"
+      resolved-ref: 93c86c42a7e3c884aa05dd9c8fc5e51b025f5fb1
       url: "https://github.com/sainithin3112/card_ledger_flutter.git"
     source: git
-    version: "0.1.0"
+    version: "0.1.1"
   characters:
     dependency: transitive
     description:
