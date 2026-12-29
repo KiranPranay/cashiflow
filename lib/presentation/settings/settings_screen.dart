@@ -19,6 +19,7 @@ import 'package:cashi_flow/data/services/daily_backup.dart';
 import 'package:cashi_flow/data/services/local_ai.dart';
 import 'package:cashi_flow/data/services/notification_service.dart';
 import 'package:cashi_flow/data/services/backup_service.dart';
+import 'package:cashi_flow/presentation/settings/ai_export_sheet.dart';
 import 'package:cashi_flow/presentation/shared/confirm_delete.dart';
 import 'package:cashi_flow/presentation/shared/creation_dialogs.dart';
 
@@ -324,7 +325,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     onTap: () => context.push('/cards?tab=settings'),
                   ),
                 ]),
-                
+
+                // Deliberately its own section, not a third line under the
+                // backups. It is the opposite kind of file: a backup holds
+                // everything so the phone can be put back, and this holds as
+                // little as will still answer a question. Somebody who
+                // mistook one for the other would either share their API key
+                // or fail to restore their data.
+                _buildSectionHeader('FOR AN ASSISTANT'),
+                _buildSettingsGroup([
+                  ListTile(
+                    leading: const Icon(Icons.auto_awesome_outlined,
+                        color: Colors.deepPurple),
+                    title: const Text('Export for AI',
+                        style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: const Text(
+                        'Your figures, without the secrets. Not a backup'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => showAiExportSheet(context),
+                  ),
+                ]),
+
                 const SizedBox(height: 48),
                 Center(
                   child: Column(
