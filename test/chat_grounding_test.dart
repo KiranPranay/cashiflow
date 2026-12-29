@@ -534,4 +534,179 @@ void main() {
       );
     });
   });
+
+  // The model was handed six Swiggy payments and answered "948.00 INR ...
+  // ranging from 112.63 to 337.00". They come to 1392.00. 948.00 is four of
+  // the six added up and 112.63 is not one of them at all. So the adding is
+  // done here now, and these hold it to that.
+  group('the adding up is done here, not by the model', () {
+    test('it states the total, the smallest and the largest', () {
+      final facts = factsFor(snap(), 'what did I spend at Swiggy');
+      // The two Swiggy payments: 2000 on the bank, 1500 on the card.
+      expect(facts.matched, contains('2 payments coming to 3500.00 in all'));
+      expect(facts.matched, contains('the smallest 1500.00'));
+      expect(facts.matched, contains('the largest 2000.00'));
+    });
+
+    test('the figures are in the part that travels with the question', () {
+      // Not in the briefing: that has to stay identical all conversation long.
+      final facts = factsFor(snap(), 'what did I spend at Swiggy');
+      expect(facts.briefing, isNot(contains('coming to 3500.00')));
+      expect(facts.whole, contains('coming to 3500.00'));
+    });
+
+    test('it tells the model the totals are already worked out', () {
+      final facts = factsFor(snap(), 'what did I spend at Swiggy');
+      expect(facts.matched, contains('already worked out'));
+      expect(facts.matched, contains('quote them as they stand'));
+    });
+
+    test('a month total is given, so the month asked about needs no adding', () {
+      // Two Swiggy payments in December and one in November, so the question
+      // "this month" has a figure of its own to be read off.
+      final facts = factsFor(
+        FinancialSnapshot(
+          accounts: accounts,
+          transactions: [
+            ...transactions,
+            tx('older', 'Expense', 400, 'hdfc',
+                category: 'food',
+                title: 'Swiggy order',
+                on: DateTime(2026, 11, 9)),
+          ],
+          categories: categories,
+          loans: loans,
+          asOf: asOf,
+        ),
+        'what did I spend at Swiggy this month',
+      );
+      expect(facts.matched, contains('Month by month, newest first'));
+      expect(facts.matched, contains('December 2026 3500.00'));
+      expect(facts.matched, contains('November 2026 400.00'));
+      expect(facts.matched, contains('Take the month asked about'));
+    });
+
+    test('one month alone gets no month line, having nothing to split', () {
+      final facts = factsFor(snap(), 'what did I spend at Swiggy');
+      expect(facts.matched, isNot(contains('Month by month')));
+    });
+
+    test('sumOf adds every spending row and no other', () {
+      final sum = sumOf([
+        {'amount': 337.0, 'counts_as_spending': true},
+        {'amount': 136.0, 'counts_as_spending': true},
+        {'amount': 137.0, 'counts_as_spending': true},
+        {'amount': 152.0, 'counts_as_spending': true},
+        {'amount': 323.0, 'counts_as_spending': true},
+        {'amount': 307.0, 'counts_as_spending': true},
+      ]);
+      // The real six, and the figure the model should have given.
+      expect(sum!.total, 1392.0);
+      expect(sum.smallest, 136.0);
+      expect(sum.largest, 337.0);
+      expect(sum.counted, 6);
+      expect(sum.setAside, 0);
+      // No dates on these rows, so there is nothing to split by month.
+      expect(sum.byMonth, isEmpty);
+    });
+
+    test('money moved between accounts is kept out of the total', () {
+      final sum = sumOf([
+        {'amount': 100.0, 'counts_as_spending': true},
+        {'amount': 9000.0, 'counts_as_spending': false},
+      ]);
+      expect(sum!.total, 100.0);
+      expect(sum.counted, 1);
+      expect(sum.setAside, 1);
+    });
+
+    test('nothing to add means no figures at all', () {
+      expect(sumOf(const []), isNull);
+      expect(
+        sumOf([
+          {'amount': 50.0, 'counts_as_spending': false},
+        ]),
+        isNull,
+      );
+    });
+
+    test('the total covers rows too old to be listed', () {
+      // Twenty matching payments, more than the listing holds. Withholding the
+      // total was tried first and the model simply invented one, so the total
+      // now covers every match and says as much.
+      final many = [
+        for (var i = 0; i < 20; i++)
+          tx('zomato$i', 'Expense', 100, 'hdfc',
+              category: 'food',
+              title: 'Zomato order',
+              on: DateTime(2026, 12, 1).subtract(Duration(days: i))),
+      ];
+      final facts = factsFor(
+        FinancialSnapshot(
+          accounts: accounts,
+          transactions: [...transactions, ...many],
+          categories: categories,
+          loans: loans,
+          asOf: asOf,
+        ),
+        'what did I spend at Zomato',
+      );
+      expect(facts.matched, contains('20 payments coming to 2000.00 in all'));
+      expect(facts.matched, contains('also matched'));
+      expect(facts.matched, contains('all of them'));
+      // Only the listing is capped, never the arithmetic.
+      expect('\n'.allMatches(facts.matched).length, lessThan(20));
+    });
+
+    test('a title full of digits cannot be read as the amount', () {
+      // The real row that caused this: the masked tail of a card number sits
+      // in the merchant string, and the model reported 1126.00 for a payment
+      // of 136.00.
+      final facts = factsFor(
+        FinancialSnapshot(
+          accounts: accounts,
+          transactions: [
+            tx('insta', 'Expense', 136, 'hdfc',
+                category: 'food',
+                title: '2051 SWIGGY INSTA MART GROC BENGAL ••••1126 23:56',
+                on: DateTime(2026, 11, 16)),
+          ],
+          categories: categories,
+          loans: loans,
+          asOf: asOf,
+        ),
+        'what did I spend at Swiggy',
+      );
+      // Amount before the title, fenced off, so position alone identifies it.
+      expect(facts.matched, contains('2026-11-16 | 136.00 | 2051 SWIGGY'));
+      expect(facts.matched, contains('1 payment coming to 136.00 in all'));
+    });
+
+    test('the rules forbid working a figure out', () {
+      final prompt = systemPromptFor(factsFor(snap(), 'anything'));
+      expect(prompt, contains('Never add, subtract or average amounts'));
+    });
+  });
+
+  // It answered "owed across your credit cards and loans" when the figure was
+  // cards alone. Labelling that figure "loans NOT included" did not stop it.
+  group('the loans have a figure of their own', () {
+    test('both are given, each named for what it is', () {
+      final briefing = factsFor(snap(), 'what do I owe').briefing;
+      expect(briefing, contains('- owed on credit cards: '));
+      expect(briefing, contains('still owing on loans'));
+      expect(briefing, contains('a separate figure from the cards above'));
+    });
+
+    test('the card figure is not labelled with a negation', () {
+      final briefing = factsFor(snap(), 'what do I owe').briefing;
+      expect(briefing, isNot(contains('loans NOT included')));
+    });
+
+    test('a half-named list is forbidden outright', () {
+      final prompt = systemPromptFor(factsFor(snap(), 'anything'));
+      expect(prompt, contains('name all of them'));
+      expect(prompt, contains('the remaining amount'));
+    });
+  });
 }

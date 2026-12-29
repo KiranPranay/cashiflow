@@ -46,7 +46,7 @@ const int kChatHorizonDays = 30;
 ///
 /// Enough to answer "what did I spend at X" and to show the pattern; few
 /// enough that a common word cannot fill the whole context with rows.
-const int kChatMatchedRows = 6;
+const int kChatMatchedRows = 12;
 
 /// How alike a payment's own words and the question must be before the payment
 /// is quoted.
@@ -95,6 +95,18 @@ class ChatFacts {
   final int matchedRows;
 
   String get source => queries.join(', ');
+}
+
+/// "payment" or "payments", so a sentence built around a count reads properly.
+String _payments(int n) => n == 1 ? '1 payment' : '$n payments';
+
+/// A month the way a person says it, not 2026-12.
+String _monthName(int year, int month) {
+  const names = [
+    'January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December',
+  ];
+  return '${names[month - 1]} $year';
 }
 
 String _money(Object? v) {
@@ -181,10 +193,9 @@ bool _namesTheSameThing(Set<String> a, Set<String> b) {
 /// Matches against the title and the user's note, not the raw notification —
 /// that never leaves the phone and is not in the allowlist. Rows come back in
 /// the same shape the exports use, so the redaction is the one already tested.
-List<Map<String, dynamic>> transactionsMatching(
+List<Map<String, dynamic>> allTransactionsMatching(
   FinancialSnapshot snapshot,
   String question, {
-  int limit = kChatMatchedRows,
   double floor = kChatMatchFloor,
 }) {
   final target = embed(question);
@@ -217,23 +228,143 @@ List<Map<String, dynamic>> transactionsMatching(
     final byScore = b.score.compareTo(a.score);
     return byScore != 0 ? byScore : b.at.compareTo(a.at);
   });
-  return [for (final s in scored.take(limit)) s.row];
+  return [for (final s in scored) s.row];
+}
+
+/// The payments a question seems to be about, the best [limit] of them.
+List<Map<String, dynamic>> transactionsMatching(
+  FinancialSnapshot snapshot,
+  String question, {
+  int limit = kChatMatchedRows,
+  double floor = kChatMatchFloor,
+}) =>
+    allTransactionsMatching(snapshot, question, floor: floor).take(limit).toList();
+
+/// What those payments come to, worked out here rather than by the model.
+///
+/// Asked what was spent at Swiggy, the model was given six payments and
+/// answered "948.00 INR ... ranging from 112.63 to 337.00". The six come to
+/// 1392.00; 948.00 is four of them added up, two dropped without a word; and
+/// 112.63 is not among them at all, invented to fill a range it had no
+/// smallest figure for. 337.00, the largest, was right.
+///
+/// A model this size cannot add six numbers and will not say when it has
+/// failed to. So every figure it might otherwise reach for is computed and
+/// handed over, and the rules forbid it doing arithmetic of its own.
+class MatchedSum {
+  const MatchedSum({
+    required this.total,
+    required this.smallest,
+    required this.largest,
+    required this.counted,
+    required this.setAside,
+    required this.byMonth,
+  });
+
+  /// The spending rows added together.
+  final double total;
+
+  /// Smallest and largest of those rows.
+  final double smallest;
+  final double largest;
+
+  /// How many rows went into [total].
+  final int counted;
+
+  /// Rows left out of it because they are not spending — money moved between
+  /// accounts, refunds and the like.
+  final int setAside;
+
+  /// The same spending split by month, newest first.
+  ///
+  /// Without this the model has to filter the rows by date and add what is
+  /// left, and it cannot. Asked what was spent at Swiggy *this month* against
+  /// seven payments spanning October to December, it answered 1495.00 — a
+  /// figure matching neither the month asked about (307.00) nor the whole set
+  /// (1542.00), with an invented November/December split to go with it.
+  final List<MonthlySum> byMonth;
+}
+
+/// One month of a [MatchedSum].
+class MonthlySum {
+  const MonthlySum({
+    required this.year,
+    required this.month,
+    required this.total,
+    required this.count,
+  });
+
+  final int year;
+  final int month;
+  final double total;
+  final int count;
+}
+
+/// Adds up the spending among [rows]. Null when none of them is spending.
+MatchedSum? sumOf(List<Map<String, dynamic>> rows) {
+  final amounts = <double>[];
+  var setAside = 0;
+  final months = <(int, int), (double, int)>{};
+  for (final row in rows) {
+    if (row['counts_as_spending'] == false) {
+      setAside++;
+      continue;
+    }
+    final amount = row['amount'];
+    if (amount is! num) continue;
+    amounts.add(amount.toDouble());
+    final at = DateTime.tryParse('${row['date']}');
+    if (at != null) {
+      final key = (at.year, at.month);
+      final sofar = months[key] ?? (0.0, 0);
+      months[key] = (sofar.$1 + amount.toDouble(), sofar.$2 + 1);
+    }
+  }
+  if (amounts.isEmpty) return null;
+  final byMonth = [
+    for (final e in months.entries)
+      MonthlySum(
+        year: e.key.$1,
+        month: e.key.$2,
+        total: e.value.$1,
+        count: e.value.$2,
+      ),
+  ]..sort((a, b) => b.year != a.year
+      ? b.year.compareTo(a.year)
+      : b.month.compareTo(a.month));
+  return MatchedSum(
+    total: amounts.fold<double>(0, (a, b) => a + b),
+    smallest: amounts.reduce((a, b) => a < b ? a : b),
+    largest: amounts.reduce((a, b) => a > b ? a : b),
+    counted: amounts.length,
+    setAside: setAside,
+    byMonth: byMonth,
+  );
 }
 
 /// Most accounts that can be itemised at all.
 ///
-/// Above this the list is dropped whole rather than cut short. An earlier
-/// version showed eight and then "and 4 more, in the app", and the model
-/// finished the list itself: asked what was owed on the cards, it reported
-/// "Kotak Mahindra Credit Card (26,996)" — a card that was real, a figure that
-/// was not, for one of the four it had not been shown. A partial list reads as
-/// an invitation to complete it. Either every account with something in or on
-/// it is named, or none is and the totals carry the answer.
+/// Above this the list is dropped whole rather than cut short, because a list
+/// cut short reads as an invitation to finish it. Either every account with
+/// something in or on it is named, or none is and the totals carry the answer.
+///
+/// Even given the whole list the model will quote part of it and write as
+/// though that were the lot: asked what was owed on the cards it named five of
+/// the seven, dropped one without a word and hedged the largest as "the
+/// remaining amount after repayments". Every figure it did give was exact. The
+/// rules below tell it to name all or none; this constant only makes that
+/// possible.
 ///
 /// Sized so the real ledger — fifteen accounts, twelve of them non-zero —
 /// fits inside it, because that itemisation is worth more than the three
 /// months of category breakdowns it replaced.
 const int kChatMaxAccountLines = 16;
+
+/// Months broken out of a set of matched payments.
+///
+/// Four covers "this month", "last month" and a comparison of the two with
+/// room to spare, and keeps the line short enough to read at a glance.
+const int kChatMatchedMonths = 4;
 
 /// Categories listed for the current month. Older months get totals only.
 const int kChatMaxCategories = 3;
@@ -389,15 +520,59 @@ ChatFacts factsFor(
   // Rendered separately and sent with the question, not with the figures. See
   // [ChatFacts.briefing]: anything that changes per question destroys the
   // prefix the engine would otherwise reuse.
-  final matched = transactionsMatching(snapshot, question);
+  // A copy: the matcher returns a const empty list when nothing matched.
+  final everyMatch = allTransactionsMatching(snapshot, question).toList();
+  // Newest first, which is how a ledger reads and how the month totals below
+  // are ordered. Relevance decided which rows got here; date decides the order
+  // they are shown in.
+  everyMatch.sort((a, b) => '${b['date']}'.compareTo('${a['date']}'));
+  final matched = everyMatch.take(kChatMatchedRows).toList();
   final matchedOut = StringBuffer();
   if (matched.isNotEmpty) {
     queries.add('search_transactions');
     matchedOut.writeln('Payments that may be what this question is about:');
+    // Date, then amount, then title, each fenced off. Run together, the model
+    // read the digits out of a title as the amount: handed
+    // "2051 SWIGGY INSTA MART GROC BENGAL ••••1126 23:56  136.00" it reported
+    // 1126.00, which is the masked tail of the card number the notification
+    // carried. The amount now always sits in the same place, before any title,
+    // and nothing of the title touches it.
     for (final row in matched) {
       final counted = row['counts_as_spending'] == false ? ' [not spending]' : '';
-      matchedOut.writeln('- ${_onlyDate(row['date'])} ${row['title']} '
-          '${_money(row['amount'])}$counted');
+      matchedOut.writeln('- ${_onlyDate(row['date'])} | '
+          '${_money(row['amount'])}$counted | ${row['title']}');
+    }
+    // Every figure the question could want, worked out here. See [MatchedSum]
+    // and [MonthlySum]: asked to do this itself the model got the total wrong
+    // twice and invented a month breakdown to match.
+    //
+    // Totals cover every match, including any row too far down to be listed,
+    // because withholding a total does not stop the model giving one — it
+    // only stops the one it gives being right.
+    final sum = sumOf(everyMatch);
+    if (sum != null) {
+      final left = everyMatch.length - matched.length;
+      if (left > 0) {
+        matchedOut.writeln('$left older ${_payments(left)} also matched and '
+            '${left == 1 ? 'is' : 'are'} not listed, but the totals below '
+            'cover ${_payments(sum.counted)}, all of them.');
+      }
+      matchedOut.writeln('Totals, already worked out — quote them as they '
+          'stand: ${_payments(sum.counted)} coming to ${_money(sum.total)} in '
+          'all, the smallest ${_money(sum.smallest)} and the largest '
+          '${_money(sum.largest)}.');
+      if (sum.byMonth.length > 1) {
+        final parts = [
+          for (final m in sum.byMonth.take(kChatMatchedMonths))
+            '${_monthName(m.year, m.month)} ${_money(m.total)}',
+        ];
+        matchedOut.writeln('Month by month, newest first: '
+            '${parts.join(', ')}. Take the month asked about from this line.');
+      }
+      if (sum.setAside > 0) {
+        matchedOut.writeln('${sum.setAside} of the rows above are marked not '
+            'spending and are left out of those totals.');
+      }
     }
   }
 
@@ -429,6 +604,12 @@ Rules:
   say you do not have it and name what you would need.
 - Never name an account or card that does not appear below, and never give an
   amount for one. Do not complete a list that is not there.
+- Never add, subtract or average amounts. Every total you are allowed to give
+  is written below already. If the one you want is not there, say which
+  individual amounts you have instead of working it out.
+- If you name some of the accounts behind a total, name all of them. Do not
+  leave one out, and do not describe an amount you were given in words like
+  "the remaining amount" when the figure is in front of you.
 - Do not write Markdown and do not show your working.
 - Quote amounts exactly as given. Do not re-add or re-calculate totals that are
   already stated.
