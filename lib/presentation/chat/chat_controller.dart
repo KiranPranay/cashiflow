@@ -14,6 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cashi_flow/data/services/ai_export_service.dart';
 import 'package:cashi_flow/data/services/chat_service.dart';
 import 'package:cashi_flow/data/services/local_ai.dart';
+import 'package:cashi_flow/domain/chat_reply.dart';
 import 'package:cashi_flow/domain/models/chat_message_model.dart';
 import 'package:cashi_flow/domain/providers/user_settings_providers.dart';
 
@@ -77,7 +78,10 @@ class ChatController extends StateNotifier<ChatProgress> {
     Future<void> finish({bool incomplete = false, String? error}) async {
       if (saved) return;
       saved = true;
-      final written = buffer.toString().trim();
+      // Stored as the reader sees it. Keeping the raw text would put the
+      // model's own working back into the next prompt, where it reads as
+      // something the assistant said out loud.
+      final written = visibleAnswer(buffer.toString());
       if (written.isNotEmpty) {
         await service.record(
           threadId: threadId,
@@ -99,9 +103,13 @@ class ChatController extends StateNotifier<ChatProgress> {
       (piece) {
         buffer.write(piece);
         if (mounted) {
+          final shown = visibleAnswer(buffer.toString());
           state = state.copyWith(
-            text: buffer.toString(),
-            waitingToStart: false,
+            text: shown,
+            // A reasoning model opens a think block first, so there can be
+            // plenty arriving and nothing yet to read. Still thinking, and the
+            // screen should keep saying so.
+            waitingToStart: shown.isEmpty,
           );
         }
       },
