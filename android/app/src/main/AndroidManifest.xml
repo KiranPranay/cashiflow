@@ -16,6 +16,23 @@
     -->
     <uses-sdk tools:overrideLibrary="com.google.ai.edge.aicore" />
 
+    <!--
+      Another app on this phone must hold this before it can even reach our
+      content provider. protectionLevel is "normal", so Android grants it at
+      install time and lists it on the asking app's details page — which is the
+      point: an app that wants the figures has to say so in its own manifest,
+      where the user can see it.
+
+      It is not the real gate. Granted-at-install is the wrong shape for a
+      ledger, so the provider checks AccessStore as well, and that starts shut.
+      This permission only decides who is allowed to ask.
+    -->
+    <permission
+        android:name="com.weberq.cashiflow.permission.READ_FINANCES"
+        android:label="@string/permission_read_finances_label"
+        android:description="@string/permission_read_finances_description"
+        android:protectionLevel="normal" />
+
     <application
         android:label="Cashi Flow"
         android:name="${applicationName}"
@@ -47,6 +64,21 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+
+        <!--
+          The figures, for another app on this phone that the user has allowed.
+          Read-only: insert, update and delete throw, and nothing here opens a
+          Hive box. See FinanceProvider for why that split exists.
+
+          grantUriPermissions is false on purpose. A temporary per-URI grant
+          would let an allowed app pass its access on to one the user never saw.
+        -->
+        <provider
+            android:name=".FinanceProvider"
+            android:authorities="com.weberq.cashiflow.finances"
+            android:exported="true"
+            android:readPermission="com.weberq.cashiflow.permission.READ_FINANCES"
+            android:grantUriPermissions="false" />
 
         <!-- UPI Payment Notification Listener -->
         <service

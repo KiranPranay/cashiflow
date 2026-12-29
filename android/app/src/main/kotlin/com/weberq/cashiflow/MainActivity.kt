@@ -24,6 +24,7 @@ class MainActivity : FlutterActivity() {
     /** Answered once the folder picker returns. */
     private var pendingFolderResult: MethodChannel.Result? = null
     private val NOTIF_CHANNEL = "com.weberq.cashiflow/notifications"
+    private val ACCESS_CHANNEL = "com.weberq.cashiflow/access"
     private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -188,6 +189,45 @@ class MainActivity : FlutterActivity() {
                                 val ok = DailyBackup.restore(applicationContext, day)
                                 runOnUiThread { result.success(ok) }
                             }.start()
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        // ── Which other apps may read the figures ──
+        //
+        // The store is Kotlin because FinanceProvider has to read it with the
+        // app shut, from a binder thread, without opening Hive. Settings is
+        // Dart. This channel is the only thing between them.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, ACCESS_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "grants" -> result.success(AccessStore.grantsJson(applicationContext))
+                    "requests" -> result.success(AccessStore.requestsJson(applicationContext))
+                    "decide" -> {
+                        val pkg = call.argument<String>("package")
+                        val state = call.argument<String>("state")
+                        if (pkg.isNullOrEmpty() || state.isNullOrEmpty()) {
+                            result.error("INVALID_ARGS", "package and state are required", null)
+                        } else {
+                            AccessStore.decide(
+                                applicationContext,
+                                pkg,
+                                call.argument<String>("label") ?: pkg,
+                                state,
+                                call.argument<List<String>>("tools") ?: emptyList(),
+                            )
+                            result.success(true)
+                        }
+                    }
+                    "forget" -> {
+                        val pkg = call.argument<String>("package")
+                        if (pkg.isNullOrEmpty()) {
+                            result.error("INVALID_ARGS", "package is required", null)
+                        } else {
+                            AccessStore.forget(applicationContext, pkg)
+                            result.success(true)
                         }
                     }
                     else -> result.notImplemented()

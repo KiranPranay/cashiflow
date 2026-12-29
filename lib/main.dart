@@ -11,6 +11,7 @@ import 'package:cashi_flow/domain/models/loan_model.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'package:cashi_flow/data/services/background_screening.dart';
 import 'package:cashi_flow/data/services/local_ai.dart';
+import 'package:cashi_flow/data/services/ai_gateway_service.dart';
 import 'package:cashi_flow/data/services/notification_service.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
@@ -331,6 +332,10 @@ class _CashiFlowAppState extends ConsumerState<CashiFlowApp>
     // Keep the notification service alive at the app root so listening + syncing
     // run regardless of the active route.
     ref.watch(notificationServiceProvider);
+    // Keeps the figures other apps may read in step with the ledger. Watched
+    // here rather than on a screen, because the whole point is that the file is
+    // current without anybody having opened the right page.
+    ref.watch(gatewayPublishingProvider);
     final router = ref.watch(routerProvider);
     
     return DynamicColorBuilder(

@@ -20,6 +20,7 @@ import 'package:cashi_flow/data/services/local_ai.dart';
 import 'package:cashi_flow/data/services/notification_service.dart';
 import 'package:cashi_flow/data/services/backup_service.dart';
 import 'package:cashi_flow/presentation/settings/ai_export_sheet.dart';
+import 'package:cashi_flow/presentation/settings/app_access_screen.dart';
 import 'package:cashi_flow/presentation/shared/confirm_delete.dart';
 import 'package:cashi_flow/presentation/shared/creation_dialogs.dart';
 
@@ -343,6 +344,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         'Your figures, without the secrets. Not a backup'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => showAiExportSheet(context),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.phonelink_lock_outlined,
+                        color: Colors.deepPurple),
+                    title: const Text('App access',
+                        style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: const Text(
+                        'Which apps on this phone may read your figures'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const AppAccessScreen(),
+                      ),
+                    ),
                   ),
                 ]),
 

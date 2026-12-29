@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Shown on the asking app's own details page, under its permissions. Worded
+      for whoever reads it there, who will not have Cashi Flow open: it has to
+      say what is at stake and where the real decision is made.
+    -->
+    <string name="permission_read_finances_label">Read your Cashi Flow figures</string>
+    <string name="permission_read_finances_description">Lets this app ask Cashi Flow for your balances, card dues, upcoming instalments and recent transactions. Cashi Flow still asks you before anything is handed over, and you can take it back at any time in Cashi Flow under Settings, App access.</string>
+</resources>
