@@ -84,6 +84,8 @@ const Set<String> kTransactionFields = {
   'type',
   'account',
   'account_id',
+  'to_account',
+  'to_account_id',
   'category',
   'category_id',
   'note',
@@ -136,6 +138,7 @@ const Set<String> kFreeTextFields = {
   'title',
   'note',
   'account',
+  'to_account',
   'category',
   'lender',
   'held_by',
@@ -221,10 +224,41 @@ String? maskOptional(String? text) {
 /// the question the figure answers — but it is also somebody else's name, and
 /// they did not agree to be in anybody's chat window. So it is the user's call,
 /// and when they say no the debt is still reported, just not whose it is.
-String? holderLabel(String? who, {required bool includeNames}) {
+String? holderLabel(
+  String? who, {
+  required bool includeNames,
+  Map<String, String> standIns = const {},
+}) {
   final name = (who ?? '').trim();
   if (name.isEmpty) return null;
-  return includeNames ? maskFreeText(name) : 'someone else';
+  if (includeNames) return maskFreeText(name);
+  return standIns[name] ?? kSomeoneElse;
+}
+
+/// The label for a person whose name is being withheld and who has no number.
+const String kSomeoneElse = 'someone else';
+
+/// Numbered stand-ins, so withholding names does not also lose who is who.
+///
+/// Four debts all reported as "someone else" are worse than useless: they read
+/// as four rows that might be one person, and the one question the figures are
+/// there to answer — who do I owe the most to — cannot be asked of them.
+///
+/// Numbered by sorted name rather than by the order they happen to be met, so
+/// every answer built from the same ledger numbers the same people the same
+/// way. A reader can carry "someone else 2" from the card list to the dues
+/// total and be right. The number is not a name: it says two rows are the same
+/// person, and nothing else.
+Map<String, String> standInsFor(Iterable<String?> holders) {
+  final distinct = <String>{};
+  for (final who in holders) {
+    final name = (who ?? '').trim();
+    if (name.isNotEmpty) distinct.add(name);
+  }
+  final ordered = distinct.toList()..sort();
+  return {
+    for (var i = 0; i < ordered.length; i++) ordered[i]: '$kSomeoneElse ${i + 1}',
+  };
 }
 
 /// Every key used anywhere in [value], however deeply nested.

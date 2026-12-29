@@ -252,7 +252,10 @@ void main() {
       final data = structured(
           'get_credit_card_dues', {'include_holder_names': false});
       final card = (data['cards'] as List).single as Map;
-      expect(card['held_by'], 'someone else');
+      // Numbered, not bare: four debts all reading "someone else" cannot be
+      // told apart, and telling them apart is the point of the figure.
+      expect(card['held_by'], startsWith('someone else'));
+      expect(card['held_by'], isNot('Nithin'));
       expect(card['owed'], 32740);
     });
 

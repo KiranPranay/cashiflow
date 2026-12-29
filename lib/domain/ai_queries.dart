@@ -105,6 +105,19 @@ class FinancialSnapshot {
 
   Map<String, CategoryModel> get categoriesById =>
       {for (final c in categories) c.id: c};
+
+  /// Stand-in names for everyone this ledger owes or borrows from.
+  ///
+  /// Built from the whole snapshot, card holders and lenders together, so a
+  /// number means the same person in every answer taken from it. Empty when
+  /// names are being given, because then there is nothing to stand in for.
+  Map<String, String> standInsUnder(AiNamePolicy names) =>
+      names.includeHolderNames
+          ? const {}
+          : standInsFor([
+              for (final account in accounts) account.heldBy,
+              for (final loan in loans) loan.lender,
+            ]);
 }
 
 /// How names of other people are handled in an answer.
@@ -226,6 +239,7 @@ Map<String, dynamic> _accountRow(
   };
   if (!isCreditAccount(account)) return row;
 
+  final standIns = snapshot.standInsUnder(names);
   final others = otherCardsOnTheLimit(account, snapshot.accounts);
   row.addAll({
     'credit_limit': _round(account.creditLimit),
@@ -243,7 +257,7 @@ Map<String, dynamic> _accountRow(
     ),
     'is_own_card': account.isOwnCard,
     'held_by': holderLabel(account.heldBy,
-        includeNames: names.includeHolderNames),
+        includeNames: names.includeHolderNames, standIns: standIns),
     'statement_day': account.statementDay,
     'due_day': account.dueDay,
   });
@@ -344,6 +358,7 @@ AiAnswer getUpcomingEmis(
   AiNamePolicy names = AiNamePolicy.named,
 }) {
   final days = withinDays <= 0 ? 30 : withinDays;
+  final standIns = snapshot.standInsUnder(names);
   final horizon = DateTime(snapshot.asOf.year, snapshot.asOf.month,
       snapshot.asOf.day + days, 23, 59, 59);
 
@@ -377,7 +392,7 @@ AiAnswer getUpcomingEmis(
       'id': account.id,
       'name': maskFreeText(account.name),
       'held_by': holderLabel(account.heldBy,
-          includeNames: names.includeHolderNames),
+          includeNames: names.includeHolderNames, standIns: standIns),
       'due_on': _iso(due),
       'days_away': _daysAway(due, snapshot.asOf),
       'outstanding_derived': _roundOrNull(owedOn(account, snapshot.transactions)),
@@ -408,6 +423,7 @@ AiAnswer getCreditCardDues(
   FinancialSnapshot snapshot, {
   AiNamePolicy names = AiNamePolicy.named,
 }) {
+  final standIns = snapshot.standInsUnder(names);
   final cards = <Map<String, dynamic>>[];
   for (final account in snapshot.accounts) {
     if (!isCreditAccount(account)) continue;
@@ -418,7 +434,7 @@ AiAnswer getCreditCardDues(
       'name': maskFreeText(account.name),
       'is_own_card': account.isOwnCard,
       'held_by': holderLabel(account.heldBy,
-          includeNames: names.includeHolderNames),
+          includeNames: names.includeHolderNames, standIns: standIns),
       'credit_limit': account.creditLimit <= 0 ? null : _round(account.creditLimit),
       'owed': _roundOrNull(owed),
       'available_credit': _roundOrNull(
@@ -457,7 +473,7 @@ AiAnswer getCreditCardDues(
     pools.add({
       'limit_group': maskFreeText(key),
       'held_by': holderLabel(account.heldBy,
-          includeNames: names.includeHolderNames),
+          includeNames: names.includeHolderNames, standIns: standIns),
       'cards': [for (final m in members) maskFreeText(m.name)],
       'credit_limit': _round(poolLimitOf(members)),
       'owed': _round(poolOwed(members, snapshot.transactions)),
@@ -484,7 +500,7 @@ AiAnswer getCreditCardDues(
           {
             'who': names.includeHolderNames
                 ? maskFreeText(row.who)
-                : 'someone else',
+                : (standIns[row.who.trim()] ?? kSomeoneElse),
             'owed': _round(row.owed),
             'debts': row.debts,
           }
@@ -574,6 +590,11 @@ Map<String, dynamic> transactionRow(
     'type': tx.type,
     'account_id': tx.accountId,
     'account': maskOptional(accounts[tx.accountId]?.name),
+    // Carried so a transfer row says both ends. Without it a reader filtering
+    // by account sees money leave and never arrive, and touchesAccount — which
+    // every balance in the app goes through — cannot be reproduced from a row.
+    'to_account_id': tx.destinationAccountId,
+    'to_account': maskOptional(accounts[tx.destinationAccountId]?.name),
     'category_id': tx.categoryId,
     'category': category == null ? null : maskFreeText(category.name),
     'note': maskOptional(tx.description),

@@ -383,11 +383,49 @@ void main() {
       final card = (answer['cards'] as List)
           .cast<Map>()
           .firstWhere((c) => c['id'] == 'nithin');
-      expect(card['held_by'], 'someone else');
+      expect(card['held_by'], startsWith('someone else'));
+      expect(card['held_by'], isNot(contains('Nithin')));
       expect(card['owed'], 32740);
       final people =
           ((answer['totals'] as Map)['owed_by_person'] as List).cast<Map>();
       expect(people.every((p) => p['who'] != 'Nithin'), isTrue);
+    });
+
+    test('withheld names are still told apart from one another', () {
+      // A list of debts all labelled the same reads as one person owed several
+      // times, which is the opposite of what it says.
+      final answer =
+          body(getCreditCardDues(snapshot(), names: AiNamePolicy.anonymous));
+      final people =
+          ((answer['totals'] as Map)['owed_by_person'] as List).cast<Map>();
+      final labels = people.map((p) => p['who'] as String).toList();
+      expect(labels.toSet().length, labels.length,
+          reason: 'two people were given the same stand-in name');
+    });
+
+    test('a stand-in means the same person in every answer', () {
+      // A reader carrying "someone else 2" from the card list to the dues
+      // total has to be right, or the numbering is worse than no numbering.
+      final dues =
+          body(getCreditCardDues(snapshot(), names: AiNamePolicy.anonymous));
+      final balances =
+          body(getAccountBalances(snapshot(), names: AiNamePolicy.anonymous));
+      final inDues = (dues['cards'] as List)
+          .cast<Map>()
+          .firstWhere((c) => c['id'] == 'nithin')['held_by'];
+      final inBalances = (balances['accounts'] as List)
+          .cast<Map>()
+          .firstWhere((a) => a['id'] == 'nithin')['held_by'];
+      expect(inBalances, inDues);
+    });
+
+    test('a name is only withheld when the user asked for that', () {
+      final answer =
+          body(getCreditCardDues(snapshot(), names: AiNamePolicy.named));
+      final card = (answer['cards'] as List)
+          .cast<Map>()
+          .firstWhere((c) => c['id'] == 'nithin');
+      expect(card['held_by'], 'Nithin');
     });
   });
 
