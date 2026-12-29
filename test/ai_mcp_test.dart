@@ -383,17 +383,19 @@ void main() {
     });
 
     test('the app itself still listens on nothing', () {
-      final manifest =
-          File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
-      expect(manifest, isNot(contains('android.permission.INTERNET')));
-      // The server is a program on this machine, not a door in the app.
+      // The app reaches out to Drive now, so it holds INTERNET. That is a
+      // different thing from accepting a connection, and this is the half that
+      // has not changed: the MCP server is a program on this machine, never a
+      // door in the app. A socket the app listens on would outlive the
+      // afternoon it was opened for.
       final lib = Directory('lib')
           .listSync(recursive: true)
           .whereType<File>()
           .where((f) => f.path.endsWith('.dart'));
       for (final file in lib) {
-        expect(file.readAsStringSync(), isNot(contains('HttpServer')),
-            reason: file.path);
+        final source = file.readAsStringSync();
+        expect(source, isNot(contains('HttpServer')), reason: file.path);
+        expect(source, isNot(contains('ServerSocket')), reason: file.path);
       }
     });
   });

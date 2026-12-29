@@ -21,6 +21,7 @@ import 'package:cashi_flow/data/services/notification_service.dart';
 import 'package:cashi_flow/data/services/backup_service.dart';
 import 'package:cashi_flow/presentation/settings/ai_export_sheet.dart';
 import 'package:cashi_flow/presentation/settings/app_access_screen.dart';
+import 'package:cashi_flow/presentation/settings/drive_backup_screen.dart';
 import 'package:cashi_flow/presentation/shared/confirm_delete.dart';
 import 'package:cashi_flow/presentation/shared/creation_dialogs.dart';
 
@@ -313,6 +314,20 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     title: const Text('Restore from a backup', style: TextStyle(fontWeight: FontWeight.w600)),
                     subtitle: const Text('Bring your data back from a saved file'),
                     onTap: () => _confirmImport(context, ref),
+                  ),
+                  Divider(height: 1, color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.5)),
+                  ListTile(
+                    leading: const Icon(Icons.cloud_outlined, color: Colors.indigo),
+                    title: const Text('Google Drive backup',
+                        style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: const Text(
+                        'A copy that is not on this phone, in your own Drive'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const DriveBackupScreen(),
+                      ),
+                    ),
                   ),
                   Divider(height: 1, color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.5)),
                   // Card Ledger keeps its own file and its own backups, so

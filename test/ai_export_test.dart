@@ -475,11 +475,22 @@ void main() {
   });
 
   group('nothing leaves the phone by itself', () {
-    test('the app still holds no INTERNET permission', () {
+    test('the export did not buy the app a network', () {
+      // The app does hold INTERNET now, for backing up to the user's own
+      // Drive. That was argued for on its own terms. The point this test
+      // defends is unchanged: the export is not the reason, and a second
+      // feature cannot quietly ride along on the first one's permission.
+      // Pinned as a whole list, so a third entry has to be argued for here.
       final manifest =
           File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
-      expect(manifest, isNot(contains('android.permission.INTERNET')),
-          reason: 'an export feature must not buy the app a network');
+      final permissions = RegExp(r'<uses-permission[^>]*android:name="([^"]+)"')
+          .allMatches(manifest)
+          .map((m) => m.group(1))
+          .toList();
+      expect(permissions, [
+        'dev.taracore.permission.BIND_INFERENCE',
+        'android.permission.INTERNET',
+      ]);
     });
 
     test('nothing in this feature opens a connection', () {

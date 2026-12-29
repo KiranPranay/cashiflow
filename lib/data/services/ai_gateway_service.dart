@@ -130,6 +130,26 @@ class AiGatewayService {
     return text.length;
   }
 
+  /// The masked summary, as the backup and the nightly copy both write it.
+  ///
+  /// Public so the Drive backup sends the same file the chosen folder gets.
+  /// This is the one an assistant reads; it is not a backup and nothing can be
+  /// restored from it.
+  Future<Map<String, dynamic>> summaryFor(
+    FinancialSnapshot snapshot, {
+    DateTime? generatedAt,
+  }) async {
+    final withNames = await shareHolderNames();
+    return buildAiExport(
+      snapshot,
+      options: AiExportOptions(
+        detail: AiExportDetail.full,
+        includeHolderNames: withNames,
+      ),
+      generatedAt: generatedAt ?? DateTime.now(),
+    );
+  }
+
   /// How old what is on disk is. Null fields mean nothing has been written yet.
   Future<GatewayFreshness> freshness() async {
     final folder = await _folder();

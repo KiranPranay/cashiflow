@@ -55,6 +55,9 @@ dependencies:
     git:
       url: https://github.com/sainithin3112/card_ledger_flutter.git
       ref: v0.1.1
+  google_sign_in: ^7.2.0
+  googleapis: ^19.0.0
+  extension_google_sign_in_as_googleapis_auth: ^3.0.0
 
 dev_dependencies:
   flutter_test:

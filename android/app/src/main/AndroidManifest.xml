@@ -10,6 +10,21 @@
     <uses-permission android:name="dev.taracore.permission.BIND_INFERENCE" />
 
     <!--
+      Outbound only, and for one thing: backing up to the user's own Google
+      Drive. A copy that lives on the same phone as the original is not a
+      backup, and this is the only way off the device that does not depend on
+      a second machine.
+
+      What it is not: the app still opens no socket to listen on, still
+      publishes nothing, and still sends no figures anywhere of its own accord.
+      The content provider other apps read is local and has no network code in
+      it, and tests hold both of those. Drive access is the narrow drive.file
+      scope, so the app can touch only the files it created — never the rest of
+      the user's Drive.
+    -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!--
       AICore's library declares minSdk 31. It is an optional backend, so rather
       than raising the floor for everyone we let it merge and check the API level
       before touching any of its classes (see LocalAiBridge.aiCoreSupported).

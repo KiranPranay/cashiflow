@@ -463,14 +463,78 @@ void main() {
       expect(store.readAsStringSync(), contains('"denied"'));
     });
 
-    test('the app still holds no permission to reach the internet', () {
+    test('the app asks for exactly two permissions, and no more', () {
+      // The app reaches the network now, for one thing: backing up to the
+      // user's own Drive. This test is what stops that one exception becoming
+      // a habit — a third permission has to be argued for here before it can
+      // ship, which is the point of pinning the whole list rather than
+      // checking for the absence of a particular name.
       final xml = manifest.readAsStringSync();
-      expect(xml, isNot(contains('android.permission.INTERNET')));
       final permissions = RegExp(r'<uses-permission[^>]*android:name="([^"]+)"')
           .allMatches(xml)
           .map((m) => m.group(1))
           .toList();
-      expect(permissions, ['dev.taracore.permission.BIND_INFERENCE']);
+      expect(permissions, [
+        'dev.taracore.permission.BIND_INFERENCE',
+        'android.permission.INTERNET',
+      ]);
+    });
+
+    test('only the backup reaches the network, and only to Drive', () {
+      // Where the one network permission may be used. Everything else — the
+      // queries, the masking, the gateway, the provider — is local, and a
+      // second thing quietly learning to phone home is exactly what this
+      // catches.
+      final allowed = {
+        'lib/data/services/drive_backup_service.dart',
+      };
+      final offenders = <String>[];
+      for (final file in Directory('lib')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.dart'))) {
+        if (allowed.contains(file.path)) continue;
+        final source = file.readAsStringSync();
+        for (final network in [
+          'package:http/',
+          'HttpClient(',
+          'googleapis/',
+          'google_sign_in',
+        ]) {
+          if (source.contains(network)) {
+            offenders.add('${file.path} uses $network');
+          }
+        }
+      }
+      expect(offenders, isEmpty);
+    });
+
+    test('the Drive scope is the narrow one', () {
+      // driveFileScope: only files this app created. Full 'drive' would let it
+      // read everything the user owns, and would put publishing behind a
+      // Google security assessment.
+      final source =
+          File('lib/data/services/drive_backup_service.dart').readAsStringSync();
+      expect(source, contains('DriveApi.driveFileScope'));
+      expect(source, isNot(contains('DriveApi.driveScope')));
+      expect(source, isNot(contains('driveReadonlyScope')));
+    });
+
+    test('no account, client id or key is written into the app', () {
+      // It ships to whoever installs it: the account is whichever the user
+      // picks, and the client id arrives at build time.
+      final source =
+          File('lib/data/services/drive_backup_service.dart').readAsStringSync();
+      expect(source, contains('String.fromEnvironment'));
+      // A real client id, not the word: the comment above the constant shows
+      // the build flag, and a test that failed on its own documentation would
+      // be turned off rather than fixed.
+      expect(RegExp(r'[0-9]{6,}-[a-z0-9]+\.apps\.googleusercontent\.com')
+          .hasMatch(source), isFalse,
+          reason: 'a client id is written into the source');
+      expect(RegExp(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}')
+          .hasMatch(source), isFalse,
+          reason: 'an account is written into the source');
     });
   });
 }
