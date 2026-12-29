@@ -155,12 +155,22 @@ class DriveBackupService {
           'Drive has not been set up in this build of the app.');
     }
     await _ensureInitialised();
+    debugPrint('CashiDrive: initialised with '
+        'serverClientId=${kDriveServerClientId.isEmpty ? "(none)" : "set"}');
     try {
       _account = await GoogleSignIn.instance.authenticate(scopeHint: scopes);
+      // Deliberately not the address. Whether an account came back is the
+      // whole diagnostic; which account it was is on the screen already, and
+      // a log line outlives the screen.
+      debugPrint('CashiDrive: authenticated (${_account == null ? "no" : "an"} '
+          'account came back)');
       await _authorize();
       return _account!;
     } on GoogleSignInException catch (error) {
       throw _translate(error);
+    } catch (error, stack) {
+      debugPrint('CashiDrive: sign-in threw $error\n$stack');
+      rethrow;
     }
   }
 
@@ -198,11 +208,22 @@ class DriveBackupService {
     }
     final existing =
         await user.authorizationClient.authorizationForScopes(scopes);
-    if (existing != null) return existing;
+    if (existing != null) {
+      debugPrint('CashiDrive: already authorised for $scopes');
+      return existing;
+    }
+    debugPrint('CashiDrive: asking for $scopes');
     try {
-      return await user.authorizationClient.authorizeScopes(scopes);
+      final granted = await user.authorizationClient.authorizeScopes(scopes);
+      debugPrint('CashiDrive: authorised');
+      return granted;
     } on GoogleSignInException catch (error) {
       throw _translate(error);
+    } catch (error, stack) {
+      // Anything that is not a GoogleSignInException still has to be legible:
+      // a platform exception here reads as "login failed" and says nothing.
+      debugPrint('CashiDrive: authorisation threw $error\n$stack');
+      rethrow;
     }
   }
 
@@ -252,8 +273,14 @@ class DriveBackupService {
       _backups.buildBackupPayload(),
     );
 
+    debugPrint('CashiDrive: uploaded ${uploaded.name} '
+        '(${uploaded.bytes} bytes, id=${uploaded.id})');
+
     if (summary != null) {
-      await _put(api, folder, kDriveSummaryName, summary, replaceInPlace: true);
+      final written =
+          await _put(api, folder, kDriveSummaryName, summary, replaceInPlace: true);
+      debugPrint('CashiDrive: refreshed ${written.name} '
+          '(${written.bytes} bytes, id=${written.id})');
     }
 
     await _prune(api, folder);
@@ -380,9 +407,29 @@ class DriveBackupService {
   }
 
   DriveFailure _translate(GoogleSignInException error) {
+    // Logged in full before it is turned into something a person can read.
+    // The readable version deliberately drops the detail; when sign-in fails
+    // on a real phone that detail is the only thing that says why.
+    debugPrint('CashiDrive: sign-in failed. code=${error.code} '
+        'description=${error.description} details=${error.details}');
     switch (error.code) {
       case GoogleSignInExceptionCode.canceled:
-        return const DriveFailure('Cancelled.', cancelled: true);
+        // Not every "cancelled" is a person closing a dialog. Google reports
+        // an account that needs re-authentication as a cancellation too, with
+        // the real cause only in the description — and a silent failure is the
+        // worst thing to show someone who just tapped a button. Anything
+        // carrying a reason is reported as one.
+        final reason = error.description;
+        if (reason == null || reason.isEmpty) {
+          return const DriveFailure('Cancelled.', cancelled: true);
+        }
+        if (reason.contains('reauth')) {
+          return const DriveFailure(
+              'Google needs you to sign in to that account again. Open the '
+              'Google app or your phone settings, sign in there, then try '
+              'this once more.');
+        }
+        return DriveFailure('Google stopped the sign-in: $reason');
       case GoogleSignInExceptionCode.interrupted:
       case GoogleSignInExceptionCode.uiUnavailable:
         return const DriveFailure(

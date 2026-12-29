@@ -68,8 +68,10 @@ class _DriveBackupScreenState extends ConsumerState<DriveBackupScreen> {
     try {
       await work();
     } on DriveFailure catch (failure) {
+      debugPrint('CashiDrive: ${failure.message}');
       if (!failure.cancelled) _say(failure.message);
-    } catch (error) {
+    } catch (error, stack) {
+      debugPrint('CashiDrive: unexpected $error\n$stack');
       _say(_readable(error));
     } finally {
       if (mounted) setState(() => _busy = false);
