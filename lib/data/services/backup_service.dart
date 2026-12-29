@@ -56,6 +56,10 @@ class BackupService {
             DateTime.tryParse(s['lastNotificationCleanup']?.toString() ?? ''),
         localAiBackend: _asStringOrNull(s['localAiBackend']),
         serviceChargeRate: (s['serviceChargeRate'] as num?)?.toDouble(),
+        // Absent in a file written before conversations existed. Defaulting to
+        // true matches the model and means an old backup does not quietly turn
+        // the setting off.
+        backupIncludesChat: s['backupIncludesChat'] as bool? ?? true,
       );
 
   CategoryModel _categoryFromJson(dynamic c) => CategoryModel(
@@ -233,6 +237,7 @@ class BackupService {
         'lastNotificationCleanup': setObj.lastNotificationCleanup?.toIso8601String(),
         'localAiBackend': setObj.localAiBackend,
         'serviceChargeRate': setObj.serviceChargeRate,
+        'backupIncludesChat': setObj.backupIncludesChat,
       } : null;
 
       final backupData = {

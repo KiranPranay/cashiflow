@@ -53,6 +53,20 @@ class UserSettingsModel extends HiveObject {
   @HiveField(8)
   final double? serviceChargeRate;
 
+  /// Whether a backup carries the conversation history with the assistant.
+  ///
+  /// On by default, because a backup that restores everything except the
+  /// conversations is a backup that loses something, and nobody would expect
+  /// that. It is a switch rather than a rule because a transcript is a
+  /// different kind of thing to a ledger: it is whatever the user typed, in
+  /// their words, and a backup can travel to Drive. Somebody who wants the
+  /// figures kept and the conversation not kept should be able to say so.
+  ///
+  /// The AI export ignores this entirely and never carries chat, whichever way
+  /// it is set.
+  @HiveField(9, defaultValue: true)
+  final bool backupIncludesChat;
+
   UserSettingsModel({
     this.id = 'settings',
     this.expectedIncomes = const {'Salary': 0.0},
@@ -63,6 +77,7 @@ class UserSettingsModel extends HiveObject {
     this.accountHolderName,
     this.localAiBackend,
     this.serviceChargeRate,
+    this.backupIncludesChat = true,
   });
 
   UserSettingsModel copyWith({
@@ -76,6 +91,7 @@ class UserSettingsModel extends HiveObject {
     bool clearLocalAiBackend = false,
     double? serviceChargeRate,
     bool clearServiceChargeRate = false,
+    bool? backupIncludesChat,
   }) {
     return UserSettingsModel(
       id: id,
@@ -90,6 +106,7 @@ class UserSettingsModel extends HiveObject {
       serviceChargeRate: clearServiceChargeRate
           ? null
           : (serviceChargeRate ?? this.serviceChargeRate),
+      backupIncludesChat: backupIncludesChat ?? this.backupIncludesChat,
     );
   }
 }

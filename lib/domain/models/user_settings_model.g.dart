@@ -26,13 +26,14 @@ class UserSettingsModelAdapter extends TypeAdapter<UserSettingsModel> {
       accountHolderName: fields[6] as String?,
       localAiBackend: fields[7] as String?,
       serviceChargeRate: fields[8] as double?,
+      backupIncludesChat: fields[9] == null ? true : fields[9] as bool,
     );
   }
 
   @override
   void write(BinaryWriter writer, UserSettingsModel obj) {
     writer
-      ..writeByte(9)
+      ..writeByte(10)
       ..writeByte(0)
       ..write(obj.id)
       ..writeByte(1)
@@ -50,7 +51,9 @@ class UserSettingsModelAdapter extends TypeAdapter<UserSettingsModel> {
       ..writeByte(7)
       ..write(obj.localAiBackend)
       ..writeByte(8)
-      ..write(obj.serviceChargeRate);
+      ..write(obj.serviceChargeRate)
+      ..writeByte(9)
+      ..write(obj.backupIncludesChat);
   }
 
   @override
