@@ -55,6 +55,20 @@ object DailyBackup {
         "loans.hive",
     )
 
+    /**
+     * The readable summary, carried out with the copy.
+     *
+     * The boxes are the backup; nothing but this app can read them. This file
+     * is the other half: the same figures, masked, as JSON, so that whatever
+     * syncs the chosen folder — a Drive sync app, a card, anything — leaves a
+     * current summary somewhere an assistant can actually open.
+     *
+     * Written by the app, not here. See lib/data/services/ai_gateway_service.dart;
+     * this only carries it.
+     */
+    private const val SUMMARY_SOURCE = "ai_gateway/summary.json"
+    private const val SUMMARY_NAME = "cashi-flow-summary.json"
+
     private const val PREFS = NotificationQueue.PREFS
     private const val KEY_LAST_BACKUP = "last_backup_at"
 
@@ -170,17 +184,65 @@ object DailyBackup {
             targetFolder.findFile(day)?.delete()
             val dayDir = targetFolder.createDirectory(day) ?: return
             for (file in from.listFiles() ?: emptyArray()) {
-                val target = dayDir.createFile("application/octet-stream", file.name) ?: continue
+                val target = dayDir.createFile(mimeFor(file.name), file.name) ?: continue
                 context.contentResolver.openOutputStream(target.uri)?.use { out ->
                     file.inputStream().use { it.copyTo(out) }
                 }
             }
             pruneChosenFolder(targetFolder)
+            writeLatestSummary(context, targetFolder, from)
             Log.d(TAG, "Mirrored $day into the chosen folder.")
         } catch (e: Exception) {
             Log.w(TAG, "Could not mirror into the chosen folder", e)
         }
     }
+
+    /** Puts the app's latest summary next to today's boxes. */
+    private fun copySummaryInto(context: Context, dayDir: File) {
+        val summary = File(context.filesDir, SUMMARY_SOURCE)
+        if (!summary.isFile) {
+            Log.d(TAG, "No summary written yet; copying the boxes only.")
+            return
+        }
+        try {
+            summary.copyTo(File(dayDir, SUMMARY_NAME), overwrite = true)
+        } catch (e: Exception) {
+            // The boxes are the backup. A missing summary is a smaller problem
+            // than a backup reported as failed.
+            Log.w(TAG, "Could not carry the summary along", e)
+        }
+    }
+
+    /**
+     * Keeps one summary at a fixed name at the top of the chosen folder.
+     *
+     * The dated folders are for restoring. This is for reading: an assistant
+     * pointed at a file inside `2026-12-29/` would need re-pointing tomorrow, so
+     * the newest summary is also written once, here, under a name that does not
+     * change. Overwritten each night rather than added to.
+     */
+    private fun writeLatestSummary(context: Context, tree: DocumentFile, dayDir: File) {
+        val summary = File(dayDir, SUMMARY_NAME)
+        if (!summary.isFile) return
+        try {
+            tree.findFile(SUMMARY_NAME)?.delete()
+            val target = tree.createFile("application/json", SUMMARY_NAME) ?: return
+            context.contentResolver.openOutputStream(target.uri)?.use { out ->
+                summary.inputStream().use { it.copyTo(out) }
+            }
+            Log.d(TAG, "Left a current summary at the top of the chosen folder.")
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not leave the latest summary", e)
+        }
+    }
+
+    /**
+     * A folder sync shows a file by what it claims to be. The boxes are opaque,
+     * but the summary is JSON and saying so is the difference between something
+     * an assistant will open and something it will skip.
+     */
+    private fun mimeFor(name: String): String =
+        if (name.endsWith(".json")) "application/json" else "application/octet-stream"
 
     private fun pruneChosenFolder(tree: DocumentFile) {
         tree.listFiles()
@@ -213,7 +275,21 @@ object DailyBackup {
         val stamp = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
         val target = File(backupRoot(context), stamp)
         return try {
-            target.mkdirs()
+            // mkdirs() reports failure by returning false, and the copy that
+            // follows then fails one file at a time with EACCES. Worth catching
+            // here and saying why: if this folder was ever created over adb it
+            // belongs to `shell`, the app cannot make a day folder inside it,
+            // and the backup fails every night without anything saying so.
+            if (!target.isDirectory && !target.mkdirs()) {
+                Log.e(
+                    TAG,
+                    "Could not create ${target.absolutePath}. If this folder was " +
+                        "made over adb it is not owned by the app. Delete " +
+                        "${backupRoot(context).absolutePath} and it will be " +
+                        "rebuilt on the next run.",
+                )
+                return false
+            }
             var copied = 0
             for (name in BOXES) {
                 val box = File(source, name)
@@ -226,6 +302,7 @@ object DailyBackup {
                 Log.w(TAG, "No boxes found to copy.")
                 return true
             }
+            copySummaryInto(context, target)
             prune(context)
             mirrorToChosenFolder(context, target, stamp)
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -257,6 +334,9 @@ object DailyBackup {
             .map { it.name }
             .sortedDescending()
         return mapOf(
+            // False means the next copy will fail. Surfaced so a backup that
+            // has quietly not run for weeks can be seen rather than assumed.
+            "canWrite" to (backupRoot(context).let { it.isDirectory || it.mkdirs() }),
             "lastBackupAt" to last,
             "days" to days,
             "location" to backupRoot(context).absolutePath,
