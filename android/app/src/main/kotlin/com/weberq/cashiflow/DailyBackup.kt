@@ -336,7 +336,14 @@ object DailyBackup {
         return mapOf(
             // False means the next copy will fail. Surfaced so a backup that
             // has quietly not run for weeks can be seen rather than assumed.
-            "canWrite" to (backupRoot(context).let { it.isDirectory || it.mkdirs() }),
+            //
+            // Asks without creating anything. Reporting status is a read, and
+            // an earlier version of this line called mkdirs(): it repaired the
+            // folder as a side effect of being looked at, which also meant it
+            // could never report the fault it was added to reveal.
+            "canWrite" to backupRoot(context).let { root ->
+                if (root.isDirectory) root.canWrite() else root.parentFile?.canWrite() == true
+            },
             "lastBackupAt" to last,
             "days" to days,
             "location" to backupRoot(context).absolutePath,
