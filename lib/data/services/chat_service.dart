@@ -157,7 +157,13 @@ class ChatService {
     for (final turn in recentForPrompt(recent)) {
       turns.add(ChatTurn(turn.role, turn.text));
     }
-    turns.add(ChatTurn(kChatRoleUser, question));
+    // Payments matching this question ride with the question, not with the
+    // figures, so that the system turn is byte-identical on every turn of a
+    // conversation and the engine can reuse the prefill it already did for it.
+    turns.add(ChatTurn(
+      kChatRoleUser,
+      facts.matched.isEmpty ? question : '$question\n\n${facts.matched}',
+    ));
     return turns;
   }
 

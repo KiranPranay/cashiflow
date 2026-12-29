@@ -61,11 +61,28 @@ class ChatFacts {
     required this.briefing,
     required this.queries,
     required this.asOf,
+    this.matched = '',
     this.matchedRows = 0,
   });
 
-  /// The whole thing, rendered for a prompt.
+  /// Everything, for anything that wants to read it as one piece.
+  String get whole => matched.isEmpty ? briefing : '$briefing\n\n$matched';
+
+  /// The part that is the same for every question in a conversation.
+  ///
+  /// Kept separate from [matched] so it can go in the system turn unchanged
+  /// each time. Tara Core reports "KV prefix reuse: N of M prompt tokens
+  /// already resident", and on the first build that number was 1 of 1030 —
+  /// because the payments matching the question were in this string, so no
+  /// two turns shared a prefix and every turn paid full prefill. Prefill was
+  /// 52 seconds of the two minutes an answer took.
   final String briefing;
+
+  /// Payments this particular question seems to be about, if any.
+  ///
+  /// Goes with the question rather than with the figures, so that asking a
+  /// second question does not invalidate the first one's prefill.
+  final String matched;
 
   /// Which queries were consulted, newest naming first. Stored on the answer so
   /// a figure can be traced back rather than taken on trust.
@@ -202,17 +219,23 @@ List<Map<String, dynamic>> transactionsMatching(
   return [for (final s in scored.take(limit)) s.row];
 }
 
-/// Most account lines spelled out before the rest are summarised.
+/// Most accounts that can be itemised at all.
 ///
-/// Measured on the real ledger: fifteen accounts, six loans and three months
-/// of category breakdowns came to 1370 tokens, and Tara Core spent 44 seconds
-/// on the prompt before it could emit a single word — on a phone whose
-/// low-memory killer then took the engine down mid-prefill. Prefill is the
-/// cost here, not generation, and prefill is paid per token of prompt.
-const int kChatMaxAccountLines = 8;
+/// Above this the list is dropped whole rather than cut short. An earlier
+/// version showed eight and then "and 4 more, in the app", and the model
+/// finished the list itself: asked what was owed on the cards, it reported
+/// "Kotak Mahindra Credit Card (26,996)" — a card that was real, a figure that
+/// was not, for one of the four it had not been shown. A partial list reads as
+/// an invitation to complete it. Either every account with something in or on
+/// it is named, or none is and the totals carry the answer.
+///
+/// Sized so the real ledger — fifteen accounts, twelve of them non-zero —
+/// fits inside it, because that itemisation is worth more than the three
+/// months of category breakdowns it replaced.
+const int kChatMaxAccountLines = 16;
 
 /// Categories listed for the current month. Older months get totals only.
-const int kChatMaxCategories = 4;
+const int kChatMaxCategories = 3;
 
 /// Instalments and card bills listed before the rest become a count.
 const int kChatMaxDueLines = 5;
@@ -246,9 +269,14 @@ ChatFacts factsFor(
   final totals = (balances.body['totals'] as Map?) ?? const {};
   out.writeln('\nTOTALS');
   out.writeln('- cash and bank: ${_money(totals['cash_and_bank'])}');
-  out.writeln('- owed on all cards: ${_money(totals['owed_on_cards'])}');
+  // Spelled out, because the model read "owed on all cards" as covering the
+  // loans too and said so. The loans are in the section below and are not in
+  // this figure.
+  out.writeln('- owed on credit cards, loans NOT included: '
+      '${_money(totals['owed_on_cards'])}');
   if (totals['net_worth'] != null) {
-    out.writeln('- net of everything: ${_money(totals['net_worth'])}');
+    out.writeln('- everything owned minus everything owed, loans included: '
+        '${_money(totals['net_worth'])}');
   }
   final waiting = totals['awaiting_review'];
   if (waiting is num && waiting != 0) {
@@ -265,19 +293,25 @@ ChatFacts factsFor(
 
   final shown = rows.where(interesting).toList();
   final hidden = rows.length - shown.length;
-  if (shown.isNotEmpty) {
-    out.writeln('\nACCOUNTS');
-    for (final row in shown.take(kChatMaxAccountLines)) {
+  if (shown.length > kChatMaxAccountLines) {
+    // All or nothing. See [kChatMaxAccountLines]: a list cut short gets
+    // finished by the model, with figures it was never given.
+    out.writeln('\nACCOUNTS: ${shown.length} accounts hold money or debt, '
+        'too many to list here. The totals above are complete. Ask about one '
+        'by name for its figure.');
+  } else if (shown.isNotEmpty) {
+    out.writeln('\nACCOUNTS (this is all of them, none are missing)');
+    for (final row in shown) {
       if (row['type'] == 'Credit') {
         out.writeln('- ${row['name']}: ${_money(row['owed'])} owed');
       } else {
         out.writeln('- ${row['name']}: ${_money(row['balance_available'])}');
       }
     }
-    final overflow = shown.length - kChatMaxAccountLines;
-    if (overflow > 0) out.writeln('- and $overflow more, in the app');
+    if (hidden > 0) {
+      out.writeln('- plus $hidden more at exactly zero, not listed');
+    }
   }
-  if (hidden > 0) out.writeln('- ($hidden other accounts are at zero)');
 
   // ── what falls due ──────────────────────────────────────────────────────
   final emis = getUpcomingEmis(snapshot, withinDays: horizonDays, names: names);
@@ -339,25 +373,32 @@ ChatFacts factsFor(
     cursor = DateTime(cursor.year, cursor.month - 1);
   }
 
+  out.writeln('\nThat is everything you have been given. Anything not above '
+      'is still in the app but unknown to you: say you do not have it. Never '
+      'name an account, card or amount that does not appear above.');
+
   // ── payments this question seems to be about ────────────────────────────
+  //
+  // Rendered separately and sent with the question, not with the figures. See
+  // [ChatFacts.briefing]: anything that changes per question destroys the
+  // prefix the engine would otherwise reuse.
   final matched = transactionsMatching(snapshot, question);
+  final matchedOut = StringBuffer();
   if (matched.isNotEmpty) {
     queries.add('search_transactions');
-    out.writeln('\nPAYMENTS MATCHING THE QUESTION');
+    matchedOut.writeln('Payments that may be what this question is about:');
     for (final row in matched) {
       final counted = row['counts_as_spending'] == false ? ' [not spending]' : '';
-      out.writeln('- ${_onlyDate(row['date'])} ${row['title']} '
+      matchedOut.writeln('- ${_onlyDate(row['date'])} ${row['title']} '
           '${_money(row['amount'])}$counted');
     }
   }
-
-  out.writeln('\nAnything not listed above is still in the app; say so rather '
-      'than guessing at it.');
 
   return ChatFacts(
     briefing: out.toString().trimRight(),
     queries: queries,
     asOf: asOf,
+    matched: matchedOut.toString().trimRight(),
     matchedRows: matched.length,
   );
 }
@@ -379,6 +420,9 @@ are correct as of ${_day(facts.asOf)}.
 Rules:
 - Never invent or estimate a figure. If the answer is not in the figures below,
   say you do not have it and name what you would need.
+- Never name an account or card that does not appear below, and never give an
+  amount for one. Do not complete a list that is not there.
+- Do not write Markdown and do not show your working.
 - Quote amounts exactly as given. Do not re-add or re-calculate totals that are
   already stated.
 - Amounts marked as moved between accounts are not spending. Never add them to
@@ -394,10 +438,13 @@ ${facts.briefing}
 /// How much of the transcript is sent back with the next question.
 ///
 /// Measured in characters because a token count needs the model's own
-/// tokeniser, which is on the other side of the bridge. Roughly four
-/// characters to a token holds well enough for English, and this is a budget
-/// rather than a limit — the cost of being wrong is a slower answer, not a
-/// broken one.
+/// tokeniser, which is on the other side of the bridge.
+///
+/// Do not assume four characters to a token here. Measured against this
+/// model: 2030 characters of prompt came to 1030 tokens, about two characters
+/// each, because amounts and Indian merchant names tokenise badly. Budgets
+/// here are therefore roughly twice as expensive as English prose would
+/// suggest.
 const int kChatHistoryBudget = 3000;
 
 /// The most recent turns that fit the budget, oldest first.

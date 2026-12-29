@@ -122,7 +122,8 @@ void main() {
       // The card opened at its full limit, 1500 was spent on it and 1000 paid
       // back, so 500 is owed.
       expect(facts.briefing, contains('HDFC Millennia: 500.00 owed'));
-      expect(facts.briefing, contains('- owed on all cards: 500.00'));
+      expect(facts.briefing,
+          contains('- owed on credit cards, loans NOT included: 500.00'));
     });
 
     test('it names today, so a relative question has an anchor', () {
@@ -162,16 +163,19 @@ void main() {
   group('payments the question is about', () {
     test('a merchant named in the question brings back its payments', () {
       final facts = factsFor(snap(), 'how much have I spent on Swiggy');
-      expect(facts.briefing, contains('PAYMENTS MATCHING THE QUESTION'));
-      expect(facts.briefing, contains('Swiggy order'));
-      expect(facts.briefing, contains('Swiggy Instamart'));
+      // In `matched`, not `briefing`: these ride with the question so the
+      // figures stay byte-identical from turn to turn.
+      expect(facts.matched, contains('may be what this question is about'));
+      expect(facts.matched, contains('Swiggy order'));
+      expect(facts.matched, contains('Swiggy Instamart'));
+      expect(facts.briefing, isNot(contains('Swiggy')));
       expect(facts.matchedRows, 2);
       expect(facts.queries, contains('search_transactions'));
     });
 
     test('a question about nothing in particular quotes no payments', () {
       final facts = factsFor(snap(), 'how am I doing overall');
-      expect(facts.briefing, isNot(contains('PAYMENTS MATCHING')));
+      expect(facts.matched, isEmpty);
       expect(facts.matchedRows, 0);
       expect(facts.queries, isNot(contains('search_transactions')));
     });
@@ -180,8 +184,8 @@ void main() {
       // The trap: an assistant adding a card bill payment to a spending total
       // reports the same money twice.
       final facts = factsFor(snap(), 'what was the Millennia bill');
-      expect(facts.briefing, contains('Millennia bill'));
-      expect(facts.briefing, contains('not spending'));
+      expect(facts.matched, contains('Millennia bill'));
+      expect(facts.matched, contains('not spending'));
     });
 
     test('a question with only stop words matches nothing', () {
@@ -194,13 +198,14 @@ void main() {
       // Same allowlist the exports obey. A transcript is backed up and may go
       // to Drive, so this is the same risk with a longer tail.
       final facts = factsFor(snap(), 'Swiggy Millennia salary everything');
+      // Both halves, because both are sent.
       for (final banned in kNeverExported) {
-        expect(facts.briefing, isNot(contains(banned)),
+        expect(facts.whole, isNot(contains(banned)),
             reason: '$banned reached the prompt');
       }
-      expect(facts.briefing, isNot(contains('440931887722')));
-      expect(facts.briefing, isNot(contains('XX4821')));
-      expect(facts.briefing, isNot(contains('debited from a/c')));
+      expect(facts.whole, isNot(contains('440931887722')));
+      expect(facts.whole, isNot(contains('XX4821')));
+      expect(facts.whole, isNot(contains('debited from a/c')));
     });
 
     test('no long digit runs that could be an account or card number', () {
@@ -209,7 +214,7 @@ void main() {
       // digits with no decimal point is not money and has no business here.
       // Six figures of net worth is ordinary; a six-digit reference is not.
       final stripped = factsFor(snap(), 'Swiggy Millennia')
-          .briefing
+          .whole
           .replaceAll(RegExp(r'-?\d+\.\d{2}'), '<amount>')
           .replaceAll(RegExp(r'\d{4}-\d{2}-\d{2}'), '<date>');
       for (final match in RegExp(r'\d{6,}').allMatches(stripped)) {
@@ -385,7 +390,7 @@ void main() {
       ).briefing;
       expect(briefing, contains('Has Money'));
       expect(briefing, isNot(contains('Empty One')));
-      expect(briefing, contains('1 other accounts are at zero'));
+      expect(briefing, contains('plus 1 more at exactly zero, not listed'));
     });
 
     test('it tells the model to say so rather than guess at the rest', () {
@@ -399,7 +404,7 @@ void main() {
       // Whatever else goes, these answer the most questions per character.
       final briefing = factsFor(crowded(), 'anything').briefing;
       expect(briefing, contains('cash and bank:'));
-      expect(briefing, contains('owed on all cards:'));
+      expect(briefing, contains('owed on credit cards'));
     });
   });
 
@@ -446,6 +451,94 @@ void main() {
     test('short words are not distinguishing either', () {
       // Three letters match too much. "ola" is a real loss and an accepted one.
       expect(distinctiveWords('was it ola or uber'), {'uber'});
+    });
+  });
+
+  group('a list is shown whole or not at all', () {
+    // The real failure: shown eight accounts and "and 4 more, in the app", the
+    // model finished the list itself — asked what was owed on the cards it
+    // reported "Kotak Mahindra Credit Card (26,996)", a real card with an
+    // invented figure, for one of the four it had never been shown.
+    FinancialSnapshot withAccounts(int n) => FinancialSnapshot(
+          accounts: [
+            for (var i = 0; i < n; i++)
+              AccountModel(
+                id: 'a$i',
+                name: 'Account Number $i',
+                type: 'Bank',
+                balance: 0,
+                openingBalance: 1000.0 + i,
+              ),
+          ],
+          transactions: const [],
+          categories: const [],
+          loans: const [],
+          asOf: asOf,
+        );
+
+    test('a list that fits says so, and names every one', () {
+      final briefing = factsFor(withAccounts(5), 'what do I have').briefing;
+      expect(briefing, contains('none are missing'));
+      for (var i = 0; i < 5; i++) {
+        expect(briefing, contains('Account Number $i'));
+      }
+    });
+
+    test('a list too long to show is dropped whole, not cut short', () {
+      final briefing =
+          factsFor(withAccounts(kChatMaxAccountLines + 4), 'what do I have')
+              .briefing;
+      expect(briefing, contains('too many to list here'));
+      // The thing that must not happen: some named and the rest implied.
+      expect(briefing, isNot(contains('Account Number 0')));
+      expect(briefing, isNot(contains('more, in the app')));
+    });
+
+    test('the totals are still there when the list is dropped', () {
+      final briefing =
+          factsFor(withAccounts(kChatMaxAccountLines + 4), 'what do I have')
+              .briefing;
+      expect(briefing, contains('cash and bank:'));
+      expect(briefing, contains('The totals above are complete'));
+    });
+
+    test('card debt is distinguished from loan debt in words', () {
+      // The model read "owed on all cards" as covering the loans and said so.
+      final briefing = factsFor(snap(), 'what do I owe').briefing;
+      expect(briefing, contains('loans NOT included'));
+    });
+
+    test('the model is told not to name what it was not given', () {
+      final prompt = systemPromptFor(factsFor(snap(), 'anything'));
+      expect(prompt, contains('Never name an account or card that does not'));
+      expect(prompt, contains('Do not complete a list that is not there'));
+    });
+  });
+
+  group('the figures do not change from question to question', () {
+    // Tara Core reports "KV prefix reuse: N of M prompt tokens already
+    // resident". On the first build it was 1 of 1030, because the payments
+    // matching the question sat in the system turn — so no two turns shared a
+    // prefix and every turn paid full prefill, 52 seconds of it. Everything
+    // that varies per question belongs with the question.
+    test('two different questions get the same figures, byte for byte', () {
+      final a = factsFor(snap(), 'how much have I spent on Swiggy');
+      final b = factsFor(snap(), 'what falls due next month');
+      expect(a.briefing, b.briefing);
+    });
+
+    test('the system prompt is identical too', () {
+      final a = systemPromptFor(factsFor(snap(), 'Swiggy please'));
+      final b = systemPromptFor(factsFor(snap(), 'Millennia please'));
+      expect(a, b);
+    });
+
+    test('the matching rows still differ, since they are the variable part',
+        () {
+      expect(
+        factsFor(snap(), 'Swiggy').matched,
+        isNot(factsFor(snap(), 'Millennia').matched),
+      );
     });
   });
 }
