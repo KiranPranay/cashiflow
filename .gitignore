@@ -58,3 +58,12 @@ apikey.txt
 # The working copy of the phone's own boxes, pulled by tool/cashi.dart.
 # Real balances and real transactions — never commit.
 /.devicedata/
+
+# Signing. The keystore itself lives outside this repository on purpose
+# (~/.android/keystores/), because an ignore rule is one `git add -f` away from
+# publishing the app's identity on Play — and a signing key, unlike a password,
+# cannot be rotated once users have the app. These rules are the second line of
+# defence, not the first.
+/android/key.properties
+*.jks
+*.keystore

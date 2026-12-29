@@ -1,8 +1,25 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("kotlin-android")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// Where the upload key lives, and what opens it.
+//
+// Kept in a file outside the repository and read at build time. A keystore is
+// the app's identity on Play: lose control of it and anyone can ship an update
+// to every user as you, and unlike a password it cannot be rotated once the
+// app is signed with it. So it does not live here, gitignored or otherwise —
+// one `git add -f` is all an ignore rule is worth.
+//
+// Without key.properties the release build falls back to the debug keys, which
+// keeps `flutter run --release` working for anyone who clones this.
+val keyProperties = Properties().apply {
+    val file = rootProject.file("key.properties")
+    if (file.exists()) file.inputStream().use { load(it) }
 }
 
 android {
@@ -34,11 +51,32 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            val store = keyProperties.getProperty("storeFile")
+            if (store != null) {
+                storeFile = file(store)
+                storePassword = keyProperties.getProperty("storePassword")
+                keyAlias = keyProperties.getProperty("keyAlias")
+                keyPassword = keyProperties.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Signed with the upload key when key.properties is present, and
+            // with the debug key when it is not. Said out loud at build time:
+            // an unsigned-looking release that quietly used the debug key is
+            // how the wrong fingerprint ends up registered with Google.
+            signingConfig = if (keyProperties.getProperty("storeFile") != null) {
+                signingConfigs.getByName("release")
+            } else {
+                logger.lifecycle(
+                    "No android/key.properties: signing release with the DEBUG key."
+                )
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }
