@@ -153,8 +153,17 @@ class BackupService {
         notes: _asStringOrNull(l['notes']),
       );
 
-  Future<bool> exportBackup() async {
-    try {
+  /// Everything the app holds, as the one shape a backup is written in.
+  ///
+  /// Public and separate from any file so that a copy written to storage and a
+  /// copy sent to Drive are the same bytes. Two code paths building a backup
+  /// differently is how one of them ends up missing the loans.
+  ///
+  /// This is NOT the export an assistant is given: it holds the Gemini API key,
+  /// reference numbers and raw notification text, because a backup that left
+  /// those out would not restore. See ai_export.dart for the other one.
+  Map<String, dynamic> buildBackupPayload() {
+    {
       final txBox = Hive.box<TransactionModel>('transactions_v2');
       final accBox = Hive.box<AccountModel>('accounts');
       final catBox = Hive.box<CategoryModel>('categories');
@@ -236,7 +245,58 @@ class BackupService {
         'settings': settingsMap,
       };
 
-      final jsonString = jsonEncode(backupData);
+      return backupData;
+    }
+  }
+
+  /// Puts a backup back, whatever it arrived on.
+  ///
+  /// Throws rather than returning false: the caller knows where the payload
+  /// came from and can say so. The whole payload is parsed before a single box
+  /// is cleared, so one that turns out to be damaged is refused with the old
+  /// data still in place.
+  Future<void> applyBackupPayload(Map<String, dynamic> payload) async {
+    if (payload['version'] == null) {
+      throw const FormatException('That file is not a Cashi Flow backup.');
+    }
+
+    final transactions =
+        _rows(payload, 'transactions').map(_transactionFromJson).toList();
+    final accounts = _rows(payload, 'accounts').map(_accountFromJson).toList();
+    final categories =
+        _rows(payload, 'categories').map(_categoryFromJson).toList();
+    final settings = payload['settings'] == null
+        ? null
+        : _settingsFromJson(payload['settings']);
+    // A backup taken before loans were saved says nothing about them, which
+    // is not the same as saying there are none: the loans here are then
+    // left alone.
+    final loans = payload['loans'] == null
+        ? null
+        : _rows(payload, 'loans').map(_loanFromJson).toList();
+
+    final txBox = Hive.box<TransactionModel>('transactions_v2');
+    final accBox = Hive.box<AccountModel>('accounts');
+    final catBox = Hive.box<CategoryModel>('categories');
+    final setBox = Hive.box<UserSettingsModel>('user_settings');
+    await txBox.clear();
+    await accBox.clear();
+    await catBox.clear();
+    await setBox.clear();
+    if (settings != null) await setBox.put('settings', settings);
+    await catBox.putAll({for (final c in categories) c.id: c});
+    await accBox.putAll({for (final a in accounts) a.id: a});
+    await txBox.putAll({for (final t in transactions) t.id: t});
+    if (loans != null) {
+      final loanBox = Hive.box<LoanModel>('loans');
+      await loanBox.clear();
+      await loanBox.putAll({for (final l in loans) l.id: l});
+    }
+  }
+
+  Future<bool> exportBackup() async {
+    try {
+      final jsonString = jsonEncode(buildBackupPayload());
       String? outputDir = await FilePicker.platform.getDirectoryPath(
         dialogTitle: 'Select Backup Folder',
       );
@@ -281,47 +341,8 @@ class BackupService {
       if (result != null && result.files.single.path != null) {
         final file = File(result.files.single.path!);
         final jsonString = await file.readAsString();
-        final payload = jsonDecode(jsonString);
-
-        if (payload['version'] == null) {
-          throw Exception("Invalid backup file structure.");
-        }
-
-        // The whole file is read before anything here is cleared, so one that
-        // turns out to be damaged is refused with the old data still in place.
-        final transactions =
-            _rows(payload, 'transactions').map(_transactionFromJson).toList();
-        final accounts = _rows(payload, 'accounts').map(_accountFromJson).toList();
-        final categories =
-            _rows(payload, 'categories').map(_categoryFromJson).toList();
-        final settings = payload['settings'] == null
-            ? null
-            : _settingsFromJson(payload['settings']);
-        // A backup taken before loans were saved says nothing about them, which
-        // is not the same as saying there are none: the loans here are then
-        // left alone.
-        final loans = payload['loans'] == null
-            ? null
-            : _rows(payload, 'loans').map(_loanFromJson).toList();
-
-        final txBox = Hive.box<TransactionModel>('transactions_v2');
-        final accBox = Hive.box<AccountModel>('accounts');
-        final catBox = Hive.box<CategoryModel>('categories');
-        final setBox = Hive.box<UserSettingsModel>('user_settings');
-        await txBox.clear();
-        await accBox.clear();
-        await catBox.clear();
-        await setBox.clear();
-        if (settings != null) await setBox.put('settings', settings);
-        await catBox.putAll({for (final c in categories) c.id: c});
-        await accBox.putAll({for (final a in accounts) a.id: a});
-        await txBox.putAll({for (final t in transactions) t.id: t});
-        if (loans != null) {
-          final loanBox = Hive.box<LoanModel>('loans');
-          await loanBox.clear();
-          await loanBox.putAll({for (final l in loans) l.id: l});
-        }
-
+        final payload = jsonDecode(jsonString) as Map<String, dynamic>;
+        await applyBackupPayload(payload);
         return true;
       }
       return false; // User canceled
