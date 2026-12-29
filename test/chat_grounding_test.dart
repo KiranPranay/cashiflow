@@ -88,7 +88,7 @@ void main() {
     tx('c', 'Expense', 1500, 'card',
         category: 'food', title: 'Swiggy Instamart', on: DateTime(2026, 12, 7)),
     tx('d', 'Transfer', 1000, 'hdfc',
-        to: 'card', title: 'Card bill', on: DateTime(2026, 12, 9)),
+        to: 'card', title: 'Millennia bill', on: DateTime(2026, 12, 9)),
   ];
 
   final loans = [
@@ -117,14 +117,12 @@ void main() {
       final facts = factsFor(snap(), 'how am I doing');
       // Worked by hand: bank opens at 50000, -2000 Swiggy, +80000 salary,
       // -1000 card bill = 127000.
-      expect(facts.briefing, contains('HDFC Savings (Bank): 127000.00'));
+      expect(facts.briefing, contains('- cash and bank: 127000.00'));
+      expect(facts.briefing, contains('HDFC Savings: 127000.00'));
       // The card opened at its full limit, 1500 was spent on it and 1000 paid
-      // back, so 500 is owed and 99500 of the limit is free.
-      expect(
-          facts.briefing,
-          contains('HDFC Millennia (credit card): 500.00 owed, '
-              '99500.00 still available'));
-      expect(facts.briefing, contains('Owed on all cards: 500.00'));
+      // back, so 500 is owed.
+      expect(facts.briefing, contains('HDFC Millennia: 500.00 owed'));
+      expect(facts.briefing, contains('- owed on all cards: 500.00'));
     });
 
     test('it names today, so a relative question has an anchor', () {
@@ -181,8 +179,8 @@ void main() {
     test('money moved between accounts is labelled, not counted', () {
       // The trap: an assistant adding a card bill payment to a spending total
       // reports the same money twice.
-      final facts = factsFor(snap(), 'what was the card bill');
-      expect(facts.briefing, contains('Card bill'));
+      final facts = factsFor(snap(), 'what was the Millennia bill');
+      expect(facts.briefing, contains('Millennia bill'));
       expect(facts.briefing, contains('not spending'));
     });
 
@@ -195,7 +193,7 @@ void main() {
     test('no reference numbers, raw notification text or secrets', () {
       // Same allowlist the exports obey. A transcript is backed up and may go
       // to Drive, so this is the same risk with a longer tail.
-      final facts = factsFor(snap(), 'Swiggy card bill salary everything');
+      final facts = factsFor(snap(), 'Swiggy Millennia salary everything');
       for (final banned in kNeverExported) {
         expect(facts.briefing, isNot(contains(banned)),
             reason: '$banned reached the prompt');
@@ -210,7 +208,7 @@ void main() {
       // renders goes through the same two-decimal formatter, so a bare run of
       // digits with no decimal point is not money and has no business here.
       // Six figures of net worth is ordinary; a six-digit reference is not.
-      final stripped = factsFor(snap(), 'Swiggy card bill')
+      final stripped = factsFor(snap(), 'Swiggy Millennia')
           .briefing
           .replaceAll(RegExp(r'-?\d+\.\d{2}'), '<amount>')
           .replaceAll(RegExp(r'\d{4}-\d{2}-\d{2}'), '<date>');
@@ -294,6 +292,160 @@ void main() {
       final note = recalledNote(older, 'what were the groceries again');
       expect(note, contains('You answered'));
       expect(note, contains('4200'));
+    });
+  });
+
+  group('the briefing has to fit in a prompt somebody waits for', () {
+    // Measured on the real ledger before this was trimmed: fifteen accounts,
+    // six loans and three months of category breakdowns made 1370 tokens, and
+    // Tara Core spent 44 seconds on the prompt before emitting a word — then
+    // the phone's low-memory killer took the engine down mid-prefill. Prefill
+    // is paid per token of prompt, so the size of this string is the wait.
+    FinancialSnapshot crowded() {
+      final many = <AccountModel>[
+        for (var i = 0; i < 9; i++)
+          AccountModel(
+            id: 'card$i',
+            name: 'Credit Card Number $i',
+            type: 'Credit',
+            balance: 0,
+            creditLimit: 50000,
+            openingBalance: 20000,
+            statementDay: 10,
+            dueDay: 28,
+          ),
+        for (var i = 0; i < 6; i++)
+          AccountModel(
+            id: 'bank$i',
+            name: 'Some Bank Account $i',
+            type: 'Bank',
+            balance: 0,
+            openingBalance: 4000.0 * i,
+          ),
+      ];
+      return FinancialSnapshot(
+        accounts: many,
+        transactions: [
+          for (var i = 0; i < 400; i++)
+            tx('t$i', 'Expense', 100 + i.toDouble(), 'bank1',
+                category: 'food',
+                title: 'Merchant number $i',
+                on: DateTime(2026, 12 - (i % 3), 1 + (i % 27))),
+        ],
+        categories: categories,
+        loans: [
+          for (var i = 0; i < 6; i++)
+            LoanModel(
+              id: 'loan$i',
+              name: 'Loan number $i',
+              lender: 'Lender $i',
+              principal: 500000,
+              annualInterestRate: 11,
+              emiAmount: 10871,
+              tenureMonths: 60,
+              startDate: DateTime(2026, 1, 5),
+            ),
+        ],
+        asOf: asOf,
+      );
+    }
+
+    test('a crowded ledger still makes a small briefing', () {
+      final briefing = factsFor(crowded(), 'how am I doing').briefing;
+      // Roughly four characters to a token. 2400 characters is about 600
+      // tokens, which is the most that is worth waiting through here.
+      expect(briefing.length, lessThan(2400),
+          reason: 'briefing is ${briefing.length} characters:\n$briefing');
+    });
+
+    test('a crowded ledger with a matching question is still small', () {
+      final briefing =
+          factsFor(crowded(), 'what did I pay Merchant number 7').briefing;
+      expect(briefing.length, lessThan(2800),
+          reason: 'briefing is ${briefing.length} characters');
+    });
+
+    test('accounts sitting at zero are left out, and counted instead', () {
+      final briefing = factsFor(
+        FinancialSnapshot(
+          accounts: [
+            AccountModel(
+                id: 'a', name: 'Has Money', type: 'Bank',
+                balance: 0, openingBalance: 500),
+            AccountModel(
+                id: 'b', name: 'Empty One', type: 'Bank',
+                balance: 0, openingBalance: 0),
+          ],
+          transactions: const [],
+          categories: const [],
+          loans: const [],
+          asOf: asOf,
+        ),
+        'what do I have',
+      ).briefing;
+      expect(briefing, contains('Has Money'));
+      expect(briefing, isNot(contains('Empty One')));
+      expect(briefing, contains('1 other accounts are at zero'));
+    });
+
+    test('it tells the model to say so rather than guess at the rest', () {
+      // The cost of trimming: things genuinely are missing now, and the model
+      // has to know that absence is not zero.
+      expect(factsFor(crowded(), 'anything').briefing,
+          contains('still in the app'));
+    });
+
+    test('the totals are never trimmed away', () {
+      // Whatever else goes, these answer the most questions per character.
+      final briefing = factsFor(crowded(), 'anything').briefing;
+      expect(briefing, contains('cash and bank:'));
+      expect(briefing, contains('owed on all cards:'));
+    });
+  });
+
+  group('a payment is only quoted when the question names something', () {
+    // Found on the real ledger: "How much do I owe on my cards?" pulled in
+    // DISTRICT MOVIES, "explore card offers" and four Amazon Cashback rows,
+    // on the word "card" and a few shared letters. Every one of them cost
+    // prompt budget and gave the model something irrelevant to answer from.
+    test('a question made only of finance words quotes nothing', () {
+      for (final q in [
+        'how much do I owe on my cards',
+        'what is my total spending',
+        'how much money is in my accounts',
+        'what payments are due',
+      ]) {
+        expect(transactionsMatching(snap(), q), isEmpty,
+            reason: '"$q" should not pull individual payments');
+      }
+    });
+
+    test('a question naming a merchant still quotes its payments', () {
+      final rows = transactionsMatching(snap(), 'how much at Swiggy');
+      expect(rows, hasLength(2));
+      expect(
+        rows.map((r) => r['title']),
+        everyElement(contains(RegExp('swiggy', caseSensitive: false))),
+      );
+    });
+
+    test('an ending on a word does not stop it matching', () {
+      // grocery/groceries, swiggy/swiggys, spend/spending.
+      expect(distinctiveWords('groceries'), contains('groceries'));
+      expect(
+        transactionsMatching(snap(), 'my Swiggys order'),
+        isNotEmpty,
+      );
+    });
+
+    test('finance vocabulary is not treated as distinguishing', () {
+      expect(distinctiveWords('how much did I spend on my credit card'), isEmpty);
+      expect(distinctiveWords('what did I pay Swiggy'), contains('swiggy'));
+    });
+
+    test('short words are not distinguishing either', () {
+      // Three letters match too much. "ola" is a real loss and an accepted one.
+      expect(distinctiveWords('was it ola or uber'), {'uber'});
     });
   });
 }

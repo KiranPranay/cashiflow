@@ -18,6 +18,18 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+/// One message in a conversation, as the engine wants it.
+///
+/// Deliberately not the stored [ChatMessageModel]: the system turn is built
+/// fresh from the ledger every time and never stored, and a stored turn
+/// carries a vector the engine has no use for.
+class ChatTurn {
+  const ChatTurn(this.role, this.content);
+
+  final String role;
+  final String content;
+}
+
 /// Which on-device engine to use. Absent means "rules only, no model".
 ///
 /// Android-only by design: both entries are device services. A platform with no
@@ -69,6 +81,10 @@ class LocalAiStatus {
 }
 
 const MethodChannel _channel = MethodChannel('com.weberq.cashiflow/localai');
+
+/// Where a streamed reply arrives, a piece at a time.
+const EventChannel _streamChannel =
+    EventChannel('com.weberq.cashiflow/localai_stream');
 
 /// What a first answer costs, including loading the model.
 ///
@@ -179,6 +195,56 @@ class LocalAi {
       }
     }
     return null;
+  }
+
+  /// Asks the engine to load without generating anything.
+  ///
+  /// Worth doing when a screen opens that is about to ask a question. The
+  /// answer is whether it succeeded, which is only worth acting on to the
+  /// extent of not promising a fast first reply — a failed warm-up is not a
+  /// failure, it just means the first question pays the loading time.
+  static Future<bool> warmUp(LocalAiBackend backend) async {
+    try {
+      return await _channel
+              .invokeMethod<bool>('warmUp', {'backend': backend.id}) ??
+          false;
+    } catch (e) {
+      debugPrint('Warm-up did not finish: $e');
+      return false;
+    }
+  }
+
+  /// A reply to a whole conversation, arriving a piece at a time.
+  ///
+  /// Streaming is the difference between a usable assistant and an unusable
+  /// one here. A cold engine takes fifteen to twenty seconds to load and then
+  /// produces a few sentences over several more; watching that arrive is
+  /// tolerable, and watching a spinner for the same wall-clock time is not.
+  ///
+  /// Cancelling the subscription stops the generation. Whatever arrived before
+  /// that is the caller's to keep — half an answer is still worth reading.
+  static Stream<String> chatStream({
+    required LocalAiBackend backend,
+    required List<ChatTurn> messages,
+    int maxTokens = 320,
+    double temperature = 0.2,
+  }) {
+    return _streamChannel.receiveBroadcastStream({
+      'backend': backend.id,
+      'messages': [
+        for (final m in messages) {'role': m.role, 'content': m.content}
+      ],
+      'maxTokens': maxTokens,
+      'temperature': temperature,
+    }).map((event) => event is String ? event : '$event');
+  }
+
+  /// Stops a streamed reply from the other end, for when the subscription
+  /// itself is not the thing being torn down.
+  static Future<void> stopStream() async {
+    try {
+      await _channel.invokeMethod('stopStream');
+    } catch (_) {}
   }
 
   /// Frees the model and any binding.

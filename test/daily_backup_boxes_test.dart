@@ -9,10 +9,29 @@ import 'package:flutter_test/flutter_test.dart';
 /// are compared here.
 void main() {
   test('the nightly backup copies every box the app opens', () {
-    final opened = RegExp(r"Hive\.openBox<\w+>\('(\w+)'\)")
-        .allMatches(File('lib/main.dart').readAsStringSync())
-        .map((m) => '${m.group(1)}.hive')
-        .toSet();
+    final main = File('lib/main.dart').readAsStringSync();
+    // A box name may be written out, or named by a constant so that the
+    // service and main() cannot drift apart. Both have to be understood here,
+    // or this check silently stops covering the boxes that use a constant —
+    // which is the opposite of what it is for.
+    final constants = <String, String>{};
+    for (final file in Directory('lib').listSync(recursive: true)) {
+      if (file is! File || !file.path.endsWith('.dart')) continue;
+      for (final m in RegExp(r"const String (k\w+) = '([\w]+)';")
+          .allMatches(file.readAsStringSync())) {
+        constants[m.group(1)!] = m.group(2)!;
+      }
+    }
+    final opened = <String>{};
+    for (final m in RegExp(r"Hive\.openBox<\w+>\(\s*(?:'(\w+)'|(\w+))\s*\)")
+        .allMatches(main)) {
+      final literal = m.group(1);
+      final named = m.group(2);
+      final name = literal ?? constants[named];
+      expect(name, isNotNull,
+          reason: 'could not work out which box $named names');
+      opened.add('$name.hive');
+    }
     final kotlin = File('android/app/src/main/kotlin/com/weberq/cashiflow/'
             'DailyBackup.kt')
         .readAsStringSync();

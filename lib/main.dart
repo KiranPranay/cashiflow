@@ -12,6 +12,8 @@ import 'package:dynamic_color/dynamic_color.dart';
 import 'package:cashi_flow/data/services/background_screening.dart';
 import 'package:cashi_flow/data/services/local_ai.dart';
 import 'package:cashi_flow/data/services/ai_gateway_service.dart';
+import 'package:cashi_flow/data/services/chat_service.dart';
+import 'package:cashi_flow/domain/models/chat_message_model.dart';
 import 'package:cashi_flow/data/services/notification_service.dart';
 import 'package:cashi_flow/domain/providers/account_providers.dart';
 import 'package:cashi_flow/domain/providers/category_providers.dart';
@@ -44,6 +46,7 @@ void main() async {
   Hive.registerAdapter(CategoryModelAdapter());
   Hive.registerAdapter(UserSettingsModelAdapter());
   Hive.registerAdapter(LoanModelAdapter());
+  Hive.registerAdapter(ChatMessageModelAdapter());
   
   // Bulletproof Hive bootloader
   final boxes = [
@@ -52,6 +55,7 @@ void main() async {
     ('categories', () => Hive.openBox<CategoryModel>('categories')),
     ('user_settings', () => Hive.openBox<UserSettingsModel>('user_settings')),
     ('loans', () => Hive.openBox<LoanModel>('loans')),
+    (kChatBoxName, () => Hive.openBox<ChatMessageModel>(kChatBoxName)),
   ];
 
   for (final box in boxes) {

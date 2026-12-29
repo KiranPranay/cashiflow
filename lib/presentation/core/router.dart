@@ -11,6 +11,7 @@ import 'package:cashi_flow/presentation/onboarding/onboarding_screen.dart';
 import 'package:cashi_flow/presentation/inbox/inbox_screen.dart';
 import 'package:cashi_flow/presentation/liabilities/liabilities_screen.dart';
 import 'package:cashi_flow/presentation/manual_entry/add_transaction_screen.dart';
+import 'package:cashi_flow/presentation/chat/chat_screen.dart';
 import 'package:cashi_flow/presentation/settings/settings_screen.dart';
 import 'package:hive/hive.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
@@ -84,6 +85,11 @@ final routerProvider = Provider<GoRouter>((ref) {
           tab: CardsTab.values.asNameMap()[state.uri.queryParameters['tab']] ??
               CardsTab.overview,
         ),
+      ),
+      GoRoute(
+        path: '/ask',
+        parentNavigatorKey: rootNavigatorKey,
+        builder: (context, state) => const ChatScreen(),
       ),
       GoRoute(
         path: '/settings',

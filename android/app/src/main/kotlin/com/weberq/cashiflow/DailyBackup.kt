@@ -52,7 +52,7 @@ object DailyBackup {
     /** Every box main.dart opens; test/daily_backup_boxes_test.dart holds the two together. */
     private val BOXES = listOf(
         "transactions_v2.hive", "accounts.hive", "categories.hive", "user_settings.hive",
-        "loans.hive",
+        "loans.hive", "chat_messages.hive",
     )
 
     /**

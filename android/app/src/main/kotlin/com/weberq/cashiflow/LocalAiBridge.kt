@@ -15,9 +15,16 @@ import dev.taracore.client.Constraint
 import dev.taracore.client.TaraCore
 import dev.taracore.client.TaraCoreClient
 import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.util.concurrent.Executors
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 
@@ -44,8 +51,21 @@ object LocalAiBridge {
     const val BACKEND_AICORE = "aicore"
     const val BACKEND_TARACORE = "taracore"
 
+    /** Where streamed replies are delivered, a token at a time. */
+    const val STREAM_CHANNEL = "com.weberq.cashiflow/localai_stream"
+
     /** A single generation may not exceed this, however slow the device is. */
     private const val GENERATE_TIMEOUT_MS = 120_000L
+
+    /**
+     * A conversation may run far longer than a screening question.
+     *
+     * Screening asks for one word and gives up at two minutes. A reply of a few
+     * sentences on a cold engine is model load plus a couple of hundred tokens,
+     * and cutting that off at two minutes would abandon answers that were nearly
+     * finished. The user can stop it at any point, which is the real limit.
+     */
+    private const val CHAT_TIMEOUT_MS = 300_000L
 
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "local-ai").apply { isDaemon = true }
@@ -56,10 +76,88 @@ object LocalAiBridge {
     private var taraClient: TaraCoreClient? = null
     private var aiCoreModel: GenerativeModel? = null
 
+    /** Scope for streamed replies; one at a time, cancelled when the UI stops. */
+    private val streams = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var liveStream: Job? = null
+
     fun register(context: Context, messenger: BinaryMessenger) {
         val app = context.applicationContext
         MethodChannel(messenger, CHANNEL).setMethodCallHandler { call, result ->
             handle(app, call, result)
+        }
+        EventChannel(messenger, STREAM_CHANNEL).setStreamHandler(
+            object : EventChannel.StreamHandler {
+                override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+                    startStream(app, arguments, events)
+                }
+
+                override fun onCancel(arguments: Any?) {
+                    // The user tapped stop, or left the screen. Cancelling the
+                    // collection is what ends the generation; whatever text had
+                    // already arrived is kept by the Dart side.
+                    liveStream?.cancel()
+                    liveStream = null
+                }
+            },
+        )
+    }
+
+    /**
+     * Streams a reply for a whole conversation.
+     *
+     * Tara Core streams natively. AICore does not expose the same thing here, so
+     * its answer arrives as a single piece — slower to appear, identical once it
+     * has. Sending one piece rather than refusing keeps the Dart side from
+     * needing to know which engine it is talking to.
+     */
+    private fun startStream(context: Context, arguments: Any?, events: EventChannel.EventSink?) {
+        if (events == null) return
+        @Suppress("UNCHECKED_CAST")
+        val args = arguments as? Map<String, Any?> ?: emptyMap()
+        val backend = args["backend"] as? String ?: ""
+        val maxTokens = (args["maxTokens"] as? Int) ?: 320
+        val temperature = ((args["temperature"] as? Double) ?: 0.2).toFloat()
+        val messages = (args["messages"] as? List<*>).orEmpty().mapNotNull { raw ->
+            val m = raw as? Map<*, *> ?: return@mapNotNull null
+            val role = m["role"] as? String ?: return@mapNotNull null
+            val content = m["content"] as? String ?: return@mapNotNull null
+            ChatMessageParcel(role, content)
+        }
+        if (messages.isEmpty()) {
+            main.post { events.error("LOCAL_AI", "No conversation was sent.", null); events.endOfStream() }
+            return
+        }
+
+        liveStream?.cancel()
+        liveStream = streams.launch {
+            try {
+                when (backend) {
+                    BACKEND_TARACORE -> streamFromTaraCore(
+                        context, messages, maxTokens, temperature, events,
+                    )
+                    BACKEND_AICORE -> {
+                        val whole = generateAiCore(
+                            context,
+                            messages.joinToString("\n\n") { "${it.role}: ${it.content}" },
+                            maxTokens,
+                            temperature,
+                        )
+                        main.post { events.success(whole) }
+                    }
+                    else -> throw IllegalArgumentException("Unknown backend: $backend")
+                }
+                main.post { events.endOfStream() }
+            } catch (e: CancellationException) {
+                // Stopped on purpose. Not an error, and not worth a message:
+                // the text so far is already on screen.
+                main.post { events.endOfStream() }
+            } catch (e: Throwable) {
+                Log.e(TAG, "Streamed reply failed", e)
+                main.post {
+                    events.error("LOCAL_AI", e.message ?: e.toString(), null)
+                    events.endOfStream()
+                }
+            }
         }
     }
 
@@ -75,6 +173,19 @@ object LocalAiBridge {
                 onWorker(result) {
                     generate(context, backend, prompt, maxTokens, temperature, choices)
                 }
+            }
+            "warmUp" -> {
+                // Loading the model is fifteen to twenty seconds on this phone.
+                // Starting it when the chat screen opens means the first
+                // question is answered by an engine that is already up, instead
+                // of the person watching a spinner for their trouble.
+                val backend = call.argument<String>("backend") ?: ""
+                onWorker(result) { warmUp(context, backend) }
+            }
+            "stopStream" -> {
+                liveStream?.cancel()
+                liveStream = null
+                result.success(true)
             }
             "release" -> onWorker(result) { release(); true }
             else -> result.notImplemented()
@@ -264,8 +375,92 @@ object LocalAiBridge {
         return client
     }
 
+    /**
+     * Streams from Tara Core, asking twice if the first attempt dies before it
+     * has said anything.
+     *
+     * `llama_decode failed on prompt with code -1` is a known fault on this
+     * phone and is already retried in the non-streaming path — see the note in
+     * local_ai.dart. It shows up when a request lands too soon after another,
+     * or when the model was unloaded under memory pressure between binding and
+     * decoding, and the same request a moment later is answered normally. This
+     * path was written without that retry, and a conversation then failed for
+     * a reason the screening path had shrugged off for weeks.
+     *
+     * Only ever retried when nothing has been emitted. Once a token has gone
+     * to the screen, asking again would append a second answer to the first.
+     */
+    private suspend fun streamFromTaraCore(
+        context: Context,
+        messages: List<ChatMessageParcel>,
+        maxTokens: Int,
+        temperature: Float,
+        events: EventChannel.EventSink,
+    ) {
+        var emitted = false
+        var lastFailure: Throwable? = null
+        for (attempt in 0 until 2) {
+            try {
+                val client = obtainTaraClient(context)
+                val active = try {
+                    client.status().activeModelId
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not read Tara Core status", e)
+                    null
+                }
+                withTimeout(CHAT_TIMEOUT_MS) {
+                    client.chatStream(
+                        messages,
+                        ChatParams(
+                            modelId = active,
+                            maxTokens = maxTokens,
+                            temperature = temperature,
+                            allowAutoLoad = true,
+                        ),
+                    ).collect { piece ->
+                        emitted = true
+                        main.post { events.success(piece) }
+                    }
+                }
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                lastFailure = e
+                if (emitted || attempt == 1) break
+                Log.w(TAG, "Reply failed before it began; asking once more", e)
+                // Long enough for the engine to finish whatever it was doing.
+                // Measured at 400ms for screening; a chat prompt is bigger and
+                // more often lands while a batch of notifications is queued.
+                kotlinx.coroutines.delay(800L)
+            }
+        }
+        throw lastFailure ?: IllegalStateException("The reply failed for no stated reason.")
+    }
+
+    /**
+     * Asks the engine to load, without generating anything.
+     *
+     * Quiet on purpose: a warm-up that fails is not worth telling anybody
+     * about, because the next real question will load the model anyway and
+     * simply take longer.
+     */
+    private fun warmUp(context: Context, backend: String): Boolean = when (backend) {
+        BACKEND_TARACORE -> try {
+            runBlocking { withTimeout(60_000L) { obtainTaraClient(context).warmUpQuietly() } }
+        } catch (e: Throwable) {
+            Log.w(TAG, "Warm-up did not finish", e)
+            false
+        }
+        // Nothing to pre-load: AICore is a shared system engine.
+        BACKEND_AICORE -> aiCoreSupported
+        else -> false
+    }
+
     /** Frees both engines. Called when the app leaves the foreground. */
     fun release() {
+        liveStream?.cancel()
+        liveStream = null
         try {
             taraClient?.close()
         } catch (_: Throwable) {

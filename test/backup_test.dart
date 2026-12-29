@@ -8,7 +8,10 @@ import 'package:hive/hive.dart';
 
 import 'package:cashi_flow/data/services/backup_service.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
+import 'package:cashi_flow/data/services/chat_service.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
+import 'package:cashi_flow/domain/chat_memory.dart';
+import 'package:cashi_flow/domain/models/chat_message_model.dart';
 import 'package:cashi_flow/domain/models/loan_model.dart';
 import 'package:cashi_flow/domain/models/transaction_model.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
@@ -52,6 +55,7 @@ void main() {
   late Directory dir;
   late _Picker picker;
   late Box<LoanModel> loans;
+  late Box<ChatMessageModel> chat;
 
   setUp(() async {
     dir = await Directory.systemTemp.createTemp('cashi_backup');
@@ -62,6 +66,7 @@ void main() {
     await Hive.openBox<CategoryModel>('categories', bytes: empty);
     await Hive.openBox<UserSettingsModel>('user_settings', bytes: empty);
     loans = await Hive.openBox<LoanModel>('loans', bytes: empty);
+    chat = await Hive.openBox<ChatMessageModel>(kChatBoxName, bytes: empty);
   });
 
   tearDown(() async {
@@ -313,5 +318,101 @@ void main() {
     expect(await BackupService().importBackup(), isFalse);
     expect(loans.keys, ['car']);
     expect(accounts.keys, ['hdfc']);
+  });
+
+  group('conversations travel with the backup, or deliberately do not', () {
+    Future<void> saySomething() async {
+      await chat.put(
+        'q',
+        ChatMessageModel.of(
+          id: 'q',
+          threadId: 'thread-1',
+          role: kChatRoleUser,
+          text: 'how much did I spend on groceries',
+          at: DateTime(2026, 12, 20, 10),
+        ),
+      );
+      await chat.put(
+        'a',
+        ChatMessageModel.of(
+          id: 'a',
+          threadId: 'thread-1',
+          role: kChatRoleAssistant,
+          text: 'You spent 4200 on groceries in November.',
+          at: DateTime(2026, 12, 20, 10, 1),
+          groundedOn: 'get_monthly_expenses',
+        ),
+      );
+    }
+
+    Future<void> settings({required bool includeChat}) async {
+      await Hive.box<UserSettingsModel>('user_settings').put(
+        'settings',
+        UserSettingsModel(backupIncludesChat: includeChat),
+      );
+    }
+
+    test('a conversation comes back word for word', () async {
+      await settings(includeChat: true);
+      await saySomething();
+      picker.file = (await export()).path;
+      await chat.clear();
+      expect(await BackupService().importBackup(), isTrue);
+
+      expect(chat.length, 2);
+      final answer = chat.get('a')!;
+      expect(answer.text, 'You spent 4200 on groceries in November.');
+      expect(answer.role, kChatRoleAssistant);
+      expect(answer.threadId, 'thread-1');
+      expect(answer.groundedOn, 'get_monthly_expenses');
+      expect(answer.at, DateTime(2026, 12, 20, 10, 1));
+    });
+
+    test('the vector is rebuilt on restore, not carried', () async {
+      // Storing it would be storing the same thing twice, and it would be
+      // wrong the moment embed() changes — which it will if an embedding model
+      // ever arrives. What matters is that it is there and usable afterwards.
+      await settings(includeChat: true);
+      await saySomething();
+      final file = await export();
+      final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      expect(jsonEncode(json['chat']), isNot(contains('vector')));
+
+      picker.file = file.path;
+      await chat.clear();
+      expect(await BackupService().importBackup(), isTrue);
+      expect(chat.get('a')!.vector, embed(chat.get('a')!.text));
+    });
+
+    test('switched off, the file carries no conversation at all', () async {
+      await settings(includeChat: false);
+      await saySomething();
+      final file = await export();
+      final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      expect(json['chat'], isNull);
+      // And nothing of what was said leaks in by another route.
+      expect(await file.readAsString(), isNot(contains('groceries')));
+    });
+
+    test('a file with no conversation leaves the one here alone', () async {
+      // Excluded, or simply older than the feature. Neither is the same as
+      // "there are none", and a restore must not take it as permission to wipe.
+      await settings(includeChat: false);
+      await saySomething();
+      picker.file = (await export()).path;
+      expect(await BackupService().importBackup(), isTrue);
+      expect(chat.length, 2);
+    });
+
+    test('an empty conversation list does clear what is here', () async {
+      await settings(includeChat: true);
+      final file = await export();
+      final json = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      expect(json['chat'], isEmpty);
+      await saySomething();
+      picker.file = file.path;
+      expect(await BackupService().importBackup(), isTrue);
+      expect(chat.length, 0);
+    });
   });
 }

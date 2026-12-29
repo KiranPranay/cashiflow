@@ -330,6 +330,34 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     ),
                   ),
                   Divider(height: 1, color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.5)),
+                  // Said here rather than buried with the assistant, because
+                  // this is about what leaves the phone, not about chatting.
+                  SwitchListTile(
+                    secondary: const Icon(Icons.forum_outlined,
+                        color: Colors.indigo),
+                    title: const Text('Conversations in backups',
+                        style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: Text(
+                      settingsAsync.valueOrNull?.backupIncludesChat ?? true
+                          ? 'What you asked the assistant is saved in exported '
+                              'and Drive backups'
+                          : 'Backups you export or send to Drive leave your '
+                              'conversations out',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    value:
+                        settingsAsync.valueOrNull?.backupIncludesChat ?? true,
+                    onChanged: settingsAsync.valueOrNull == null
+                        ? null
+                        : (on) async {
+                            final current = settingsAsync.valueOrNull!;
+                            await ref
+                                .read(userSettingsRepositoryProvider)
+                                .saveSettings(current
+                                    .copyWith(backupIncludesChat: on));
+                          },
+                  ),
+                  Divider(height: 1, color: Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.5)),
                   // Card Ledger keeps its own file and its own backups, so
                   // none of the copies above hold it. Said here, where someone
                   // would otherwise believe they had saved everything.
@@ -350,6 +378,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 // or fail to restore their data.
                 _buildSectionHeader('FOR AN ASSISTANT'),
                 _buildSettingsGroup([
+                  ListTile(
+                    leading: const Icon(Icons.forum_outlined,
+                        color: Colors.deepPurple),
+                    title: const Text('Ask about your money',
+                        style: TextStyle(fontWeight: FontWeight.w600)),
+                    subtitle: const Text(
+                        'Type a question. Answered on this phone, from your '
+                        'own figures'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => context.push('/ask'),
+                  ),
                   ListTile(
                     leading: const Icon(Icons.auto_awesome_outlined,
                         color: Colors.deepPurple),

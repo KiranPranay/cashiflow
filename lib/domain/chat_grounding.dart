@@ -45,7 +45,7 @@ const int kChatHorizonDays = 30;
 ///
 /// Enough to answer "what did I spend at X" and to show the pattern; few
 /// enough that a common word cannot fill the whole context with rows.
-const int kChatMatchedRows = 12;
+const int kChatMatchedRows = 6;
 
 /// How alike a payment's own words and the question must be before the payment
 /// is quoted.
@@ -101,7 +101,64 @@ String _day(DateTime d) =>
     '${d.month.toString().padLeft(2, '0')}-'
     '${d.day.toString().padLeft(2, '0')}';
 
+/// Words that say nothing about *which* payment, inside a finance app.
+///
+/// "How much do I owe on my cards?" matched DISTRICT MOVIES, "explore card
+/// offers" and four Amazon Cashback rows on the real ledger, purely on the
+/// word "card" and some shared letters. None of them had anything to do with
+/// the question, and each one cost prompt budget and gave the model something
+/// irrelevant to answer from.
+///
+/// Separate from [kChatStopWords], which is about grammar. These are words
+/// that are perfectly meaningful and simply not distinguishing here: every
+/// other row in a ledger is a payment on a card from a bank.
+const Set<String> kLedgerCommonWords = {
+  'account', 'accounts', 'amount', 'balance', 'bank', 'bill', 'bills',
+  'card', 'cards', 'cash', 'credit', 'debit', 'due', 'emi', 'expense',
+  'expenses', 'money', 'owe', 'owed', 'paid', 'pay', 'payment',
+  'payments', 'rs', 'rupees', 'spend', 'spending', 'spent', 'total',
+  'transaction', 'transactions', 'transfer', 'inr',
+  // Asking words and quantities. "how much did I spend" names nothing, and
+  // "much" was getting through as though it did.
+  'much', 'many', 'tell', 'show', 'give', 'about', 'each', 'every',
+  'anything', 'everything', 'something', 'average', 'altogether',
+  // Time. Which month is answered from the briefing, not by matching a row.
+  'today', 'yesterday', 'week', 'weeks', 'month', 'months', 'year', 'years',
+  'days', 'recently', 'lately', 'since', 'during', 'between',
+};
+
+/// Distinguishing words in [text]: long enough to mean something, and not
+/// vocabulary that every row shares.
+Set<String> distinctiveWords(String text) => {
+      for (final word in text.toLowerCase().split(RegExp(r'[^a-z0-9]+')))
+        if (word.length >= 4 &&
+            !kChatStopWords.contains(word) &&
+            !kLedgerCommonWords.contains(word))
+          word,
+    };
+
+/// Whether two texts name the same thing, allowing for an ending.
+///
+/// A shared prefix of four characters covers grocery/groceries and
+/// swiggy/swiggys without letting two words match on their letters alone.
+bool _namesTheSameThing(Set<String> a, Set<String> b) {
+  for (final x in a) {
+    for (final y in b) {
+      if (x == y) return true;
+      final shorter = x.length <= y.length ? x : y;
+      final longer = x.length <= y.length ? y : x;
+      if (shorter.length >= 4 && longer.startsWith(shorter)) return true;
+    }
+  }
+  return false;
+}
+
 /// Payments whose own words overlap [question].
+///
+/// Two gates, not one. The vector says how alike the wording is; the word
+/// check says they are alike *about something in particular*. Similarity alone
+/// let generic finance vocabulary through, and a payment quoted for no reason
+/// is worse than one left out — the model answers from what it is given.
 ///
 /// Matches against the title and the user's note, not the raw notification —
 /// that never leaves the phone and is not in the allowlist. Rows come back in
@@ -114,12 +171,17 @@ List<Map<String, dynamic>> transactionsMatching(
 }) {
   final target = embed(question);
   if (target.every((x) => x == 0)) return const [];
+  final asked = distinctiveWords(question);
+  // Nothing in the question names anything in particular, so it is a question
+  // about the whole picture and no individual payment belongs in the answer.
+  if (asked.isEmpty) return const [];
 
   final scored = <({double score, DateTime at, Map<String, dynamic> row})>[];
   for (final tx in snapshot.transactions) {
     if (!isVisible(tx)) continue;
     final text = '${tx.title} ${tx.description ?? ''}'.trim();
     if (text.isEmpty) continue;
+    if (!_namesTheSameThing(asked, distinctiveWords(text))) continue;
     final score = similarity(target, embed(text));
     if (score < floor) continue;
     scored.add((
@@ -140,7 +202,27 @@ List<Map<String, dynamic>> transactionsMatching(
   return [for (final s in scored.take(limit)) s.row];
 }
 
+/// Most account lines spelled out before the rest are summarised.
+///
+/// Measured on the real ledger: fifteen accounts, six loans and three months
+/// of category breakdowns came to 1370 tokens, and Tara Core spent 44 seconds
+/// on the prompt before it could emit a single word — on a phone whose
+/// low-memory killer then took the engine down mid-prefill. Prefill is the
+/// cost here, not generation, and prefill is paid per token of prompt.
+const int kChatMaxAccountLines = 8;
+
+/// Categories listed for the current month. Older months get totals only.
+const int kChatMaxCategories = 4;
+
+/// Instalments and card bills listed before the rest become a count.
+const int kChatMaxDueLines = 5;
+
 /// Assembles everything the model is allowed to know for this turn.
+///
+/// Deliberately terse. Every line costs prefill time the person waits through,
+/// so an account sitting at zero, a category worth eleven rupees and a card
+/// with nothing on it are all left out — they are in the app, and the
+/// assistant says so rather than reciting them.
 ChatFacts factsFor(
   FinancialSnapshot snapshot,
   String question, {
@@ -152,32 +234,50 @@ ChatFacts factsFor(
   final queries = <String>[];
   final asOf = snapshot.asOf;
 
-  out.writeln('TODAY: ${_day(asOf)}. All amounts are in $kCurrency.');
+  out.writeln('TODAY: ${_day(asOf)}. Amounts in $kCurrency.');
 
   // ── what is held ────────────────────────────────────────────────────────
   final balances = getAccountBalances(snapshot, names: names);
   queries.add(balances.query);
-  out.writeln('\nACCOUNTS');
-  for (final row in (balances.body['accounts'] as List).cast<Map>()) {
-    final type = row['type'];
-    final available = _money(row['balance_available']);
-    if (type == 'Credit') {
-      out.writeln('- ${row['name']} (credit card): '
-          '${_money(row['owed'])} owed, $available still available');
-    } else {
-      out.writeln('- ${row['name']} ($type): $available');
-    }
-  }
+  final rows = (balances.body['accounts'] as List).cast<Map>();
+
+  // Totals first: they answer more questions than the itemisation does, and
+  // they are four lines rather than fifteen.
   final totals = (balances.body['totals'] as Map?) ?? const {};
-  out.writeln('Cash and bank together: ${_money(totals['cash_and_bank'])}');
-  out.writeln('Owed on all cards: ${_money(totals['owed_on_cards'])}');
+  out.writeln('\nTOTALS');
+  out.writeln('- cash and bank: ${_money(totals['cash_and_bank'])}');
+  out.writeln('- owed on all cards: ${_money(totals['owed_on_cards'])}');
   if (totals['net_worth'] != null) {
-    out.writeln('Net of everything: ${_money(totals['net_worth'])}');
+    out.writeln('- net of everything: ${_money(totals['net_worth'])}');
   }
   final waiting = totals['awaiting_review'];
-  if (waiting != null && (waiting as num) != 0) {
-    out.writeln('Still unconfirmed and not counted above: ${_money(waiting)}');
+  if (waiting is num && waiting != 0) {
+    out.writeln('- unconfirmed, not in the above: ${_money(waiting)}');
   }
+
+  // Only accounts with something in or on them. A row reading 0.00 teaches the
+  // model nothing and costs the same as one that does.
+  bool interesting(Map row) {
+    final available = (row['balance_available'] as num?)?.toDouble() ?? 0;
+    final owed = (row['owed'] as num?)?.toDouble() ?? 0;
+    return available.abs() >= 1 || owed.abs() >= 1;
+  }
+
+  final shown = rows.where(interesting).toList();
+  final hidden = rows.length - shown.length;
+  if (shown.isNotEmpty) {
+    out.writeln('\nACCOUNTS');
+    for (final row in shown.take(kChatMaxAccountLines)) {
+      if (row['type'] == 'Credit') {
+        out.writeln('- ${row['name']}: ${_money(row['owed'])} owed');
+      } else {
+        out.writeln('- ${row['name']}: ${_money(row['balance_available'])}');
+      }
+    }
+    final overflow = shown.length - kChatMaxAccountLines;
+    if (overflow > 0) out.writeln('- and $overflow more, in the app');
+  }
+  if (hidden > 0) out.writeln('- ($hidden other accounts are at zero)');
 
   // ── what falls due ──────────────────────────────────────────────────────
   final emis = getUpcomingEmis(snapshot, withinDays: horizonDays, names: names);
@@ -188,22 +288,33 @@ ChatFacts factsFor(
   if (instalments.isEmpty) {
     out.writeln('- nothing recorded');
   } else {
-    for (final row in instalments) {
+    for (final row in instalments.take(kChatMaxDueLines)) {
       out.writeln('- ${row['name']}: ${_money(row['amount'])} '
           'on ${_onlyDate(row['due_on'])}');
     }
+    final overflow = instalments.length - kChatMaxDueLines;
+    if (overflow > 0) out.writeln('- and $overflow more instalments');
+    final committed = emis.body['committed_total'];
+    if (committed != null) {
+      out.writeln('- total falling due: ${_money(committed)}');
+    }
   }
 
+  // Cards with nothing owed need no bill date.
   final dues = getCreditCardDues(snapshot, names: names);
   queries.add(dues.query);
-  final cards = (dues.body['cards'] as List?)?.cast<Map>() ?? const [];
-  final dated = [for (final c in cards) if (c['next_due'] != null) c];
-  if (dated.isNotEmpty) {
+  final owing = [
+    for (final c in (dues.body['cards'] as List?)?.cast<Map>() ?? const <Map>[])
+      if (c['next_due'] != null && ((c['owed'] as num?)?.toDouble() ?? 0) >= 1) c
+  ];
+  if (owing.isNotEmpty) {
     out.writeln('\nCARD BILLS');
-    for (final card in dated) {
-      out.writeln('- ${card['name']}: ${_money(card['owed'])} owed, '
-          'next bill due ${_onlyDate(card['next_due'])}');
+    for (final card in owing.take(kChatMaxDueLines)) {
+      out.writeln('- ${card['name']}: ${_money(card['owed'])} '
+          'due ${_onlyDate(card['next_due'])}');
     }
+    final overflow = owing.length - kChatMaxDueLines;
+    if (overflow > 0) out.writeln('- and $overflow more cards with a bill');
   }
 
   // ── how the months went ─────────────────────────────────────────────────
@@ -213,13 +324,17 @@ ChatFacts factsFor(
     final answer = getMonthlyExpenses(snapshot, cursor);
     if (i == 0) queries.add(answer.query);
     final body = answer.body;
-    final partial = body['complete'] == false ? ' (month not finished)' : '';
+    final partial = body['complete'] == false ? ' (so far)' : '';
     out.writeln('- ${body['month']}: spent ${_money(body['spent'])}, '
-        'received ${_money(body['earned'])}$partial');
-    final byCategory =
-        (body['by_category'] as List?)?.cast<Map>() ?? const <Map>[];
-    for (final row in byCategory.take(i == 0 ? 6 : 3)) {
-      out.writeln('    ${row['name']}: ${_money(row['amount'])}');
+        'in ${_money(body['earned'])}$partial');
+    // Only the month in progress is broken down. The others are there to
+    // compare against, and a comparison needs a total, not a breakdown.
+    if (i == 0) {
+      final byCategory =
+          (body['by_category'] as List?)?.cast<Map>() ?? const <Map>[];
+      for (final row in byCategory.take(kChatMaxCategories)) {
+        out.writeln('    ${row['name']}: ${_money(row['amount'])}');
+      }
     }
     cursor = DateTime(cursor.year, cursor.month - 1);
   }
@@ -230,13 +345,14 @@ ChatFacts factsFor(
     queries.add('search_transactions');
     out.writeln('\nPAYMENTS MATCHING THE QUESTION');
     for (final row in matched) {
-      final counted = row['counts_as_spending'] == false
-          ? ' [moved between accounts, not spending]'
-          : '';
-      out.writeln('- ${_onlyDate(row['date'])}: ${row['title']} '
-          '${_money(row['amount'])} on ${row['account']}$counted');
+      final counted = row['counts_as_spending'] == false ? ' [not spending]' : '';
+      out.writeln('- ${_onlyDate(row['date'])} ${row['title']} '
+          '${_money(row['amount'])}$counted');
     }
   }
+
+  out.writeln('\nAnything not listed above is still in the app; say so rather '
+      'than guessing at it.');
 
   return ChatFacts(
     briefing: out.toString().trimRight(),

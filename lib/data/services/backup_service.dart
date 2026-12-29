@@ -7,6 +7,8 @@ import 'package:cashi_flow/domain/models/transaction_model.dart';
 import 'package:cashi_flow/domain/models/account_model.dart';
 import 'package:cashi_flow/domain/models/category_model.dart';
 import 'package:cashi_flow/domain/models/loan_model.dart';
+import 'package:cashi_flow/data/services/chat_service.dart';
+import 'package:cashi_flow/domain/models/chat_message_model.dart';
 import 'package:cashi_flow/domain/models/user_settings_model.dart';
 
 class BackupService {
@@ -240,6 +242,20 @@ class BackupService {
         'backupIncludesChat': setObj.backupIncludesChat,
       } : null;
 
+      // Conversations, when the user has left that switched on.
+      //
+      // This governs the file — the manual export, and the copy sent to Drive.
+      // It deliberately does not govern the nightly copy of the boxes on this
+      // phone: that is a copy of the app's own storage, made so this phone can
+      // be put back as it was, and a copy with a box missing is one you cannot
+      // restore from. The setting is about what travels.
+      final chatList = (setObj?.backupIncludesChat ?? true)
+          ? Hive.box<ChatMessageModel>(kChatBoxName)
+              .values
+              .map(_chatToJson)
+              .toList()
+          : null;
+
       final backupData = {
         'version': 1,
         'exportDate': DateTime.now().toIso8601String(),
@@ -248,6 +264,10 @@ class BackupService {
         'categories': catList,
         'loans': loanList,
         'settings': settingsMap,
+        // Null, not an empty list: "the user asked us not to carry these" and
+        // "there were none" are different, and only the second should let a
+        // restore wipe what is already on the phone.
+        'chat': chatList,
       };
 
       return backupData;
@@ -279,6 +299,12 @@ class BackupService {
     final loans = payload['loans'] == null
         ? null
         : _rows(payload, 'loans').map(_loanFromJson).toList();
+    // Same reasoning as loans: a file that says nothing about conversations —
+    // because it predates them, or because the user excluded them — is not a
+    // file saying there are none.
+    final chat = payload['chat'] == null
+        ? null
+        : _rows(payload, 'chat').map(_chatFromJson).toList();
 
     final txBox = Hive.box<TransactionModel>('transactions_v2');
     final accBox = Hive.box<AccountModel>('accounts');
@@ -297,7 +323,36 @@ class BackupService {
       await loanBox.clear();
       await loanBox.putAll({for (final l in loans) l.id: l});
     }
+    if (chat != null) {
+      final chatBox = Hive.box<ChatMessageModel>(kChatBoxName);
+      await chatBox.clear();
+      await chatBox.putAll({for (final c in chat) c.id: c});
+    }
   }
+
+  Map<String, dynamic> _chatToJson(ChatMessageModel m) => {
+        'id': m.id,
+        'threadId': m.threadId,
+        'role': m.role,
+        'text': m.text,
+        'at': m.at.toIso8601String(),
+        'groundedOn': m.groundedOn,
+        'incomplete': m.incomplete,
+        // The vector is not written. It is derived from the text by embed(),
+        // so carrying it would be carrying the same thing twice and would go
+        // stale the moment that function changes — which it will, if an
+        // embedding model ever arrives.
+      };
+
+  ChatMessageModel _chatFromJson(dynamic m) => ChatMessageModel.of(
+        id: _asStringOrNull(m['id']) ?? '',
+        threadId: _asStringOrNull(m['threadId']) ?? '',
+        role: _asStringOrNull(m['role']) ?? kChatRoleUser,
+        text: _asStringOrNull(m['text']) ?? '',
+        at: DateTime.tryParse(_asStringOrNull(m['at']) ?? '') ?? DateTime.now(),
+        groundedOn: _asStringOrNull(m['groundedOn']),
+        incomplete: m['incomplete'] as bool? ?? false,
+      );
 
   Future<bool> exportBackup() async {
     try {
