@@ -67,3 +67,8 @@ apikey.txt
 /android/key.properties
 *.jks
 *.keystore
+
+# Build-time configuration: OAuth client ids and anything else supplied with
+# --dart-define-from-file. Not secret — a client id ships in every app that
+# uses one — but it is this build's configuration, not the project's source.
+/dart-defines.json
