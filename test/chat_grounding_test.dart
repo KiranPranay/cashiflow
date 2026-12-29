@@ -122,8 +122,7 @@ void main() {
       // The card opened at its full limit, 1500 was spent on it and 1000 paid
       // back, so 500 is owed.
       expect(facts.briefing, contains('HDFC Millennia: 500.00 owed'));
-      expect(facts.briefing,
-          contains('- owed on credit cards, loans NOT included: 500.00'));
+      expect(facts.briefing, contains('- owed on credit cards: 500.00'));
     });
 
     test('it names today, so a relative question has an anchor', () {
@@ -500,12 +499,6 @@ void main() {
               .briefing;
       expect(briefing, contains('cash and bank:'));
       expect(briefing, contains('The totals above are complete'));
-    });
-
-    test('card debt is distinguished from loan debt in words', () {
-      // The model read "owed on all cards" as covering the loans and said so.
-      final briefing = factsFor(snap(), 'what do I owe').briefing;
-      expect(briefing, contains('loans NOT included'));
     });
 
     test('the model is told not to name what it was not given', () {

@@ -28,6 +28,7 @@ library;
 
 import 'package:cashi_flow/domain/ai_queries.dart';
 import 'package:cashi_flow/domain/balance.dart';
+import 'package:cashi_flow/domain/liabilities.dart';
 import 'package:cashi_flow/domain/chat_memory.dart';
 import 'package:cashi_flow/domain/models/chat_message_model.dart';
 
@@ -269,14 +270,20 @@ ChatFacts factsFor(
   final totals = (balances.body['totals'] as Map?) ?? const {};
   out.writeln('\nTOTALS');
   out.writeln('- cash and bank: ${_money(totals['cash_and_bank'])}');
-  // Spelled out, because the model read "owed on all cards" as covering the
-  // loans too and said so. The loans are in the section below and are not in
-  // this figure.
-  out.writeln('- owed on credit cards, loans NOT included: '
-      '${_money(totals['owed_on_cards'])}');
+  // Named positively, and with the loans given a figure of their own on the
+  // next line. Labelling this one "loans NOT included" did not stop the model
+  // answering "owed across your credit cards and loans": it had no loan figure
+  // anywhere in the briefing, so the word had nowhere else to go. A small
+  // model does not act on a negation; it needs the other number.
+  out.writeln('- owed on credit cards: ${_money(totals['owed_on_cards'])}');
+  final loansOwed = totalOutstanding(loanLiabilities(snapshot.loans, asOf));
+  if (loansOwed > 0) {
+    out.writeln('- still owing on loans, which is a separate figure from the '
+        'cards above: ${_money(loansOwed)}');
+  }
   if (totals['net_worth'] != null) {
-    out.writeln('- everything owned minus everything owed, loans included: '
-        '${_money(totals['net_worth'])}');
+    out.writeln('- everything owned minus everything owed, cards and loans '
+        'together: ${_money(totals['net_worth'])}');
   }
   final waiting = totals['awaiting_review'];
   if (waiting is num && waiting != 0) {
