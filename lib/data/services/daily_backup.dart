@@ -31,14 +31,35 @@ class BackupStatus {
   /// or empty when they have not chosen one.
   final String folderName;
 
+  /// Whether a folder is on record at all, writable or not.
+  final bool folderChosen;
+
+  /// Whether that folder can still be written to.
+  ///
+  /// Separate from [folderChosen] because the two came apart in practice: the
+  /// app keeps the folder's address itself, while permission to write there is
+  /// held by the system and can be withdrawn without the app hearing about it.
+  /// When that happens the address still reads back perfectly well, so the only
+  /// honest answer to "are copies going there?" needs this as well.
+  final bool folderWritable;
+
   const BackupStatus({
     this.lastBackup,
     this.snapshots = const [],
     this.location = '',
     this.folderName = '',
+    this.folderChosen = false,
+    this.folderWritable = false,
   });
 
-  bool get hasDurableFolder => folderName.isNotEmpty;
+  /// A folder that is both set and still writable — the only case in which a
+  /// copy actually reaches it.
+  bool get hasDurableFolder => folderName.isNotEmpty && folderWritable;
+
+  /// A folder is on record but cannot be written to. Worth saying out loud:
+  /// nothing is reaching it, and the user chose it precisely so that something
+  /// would survive losing this phone.
+  bool get folderUnreachable => folderChosen && !folderWritable;
 
   bool get hasAny => snapshots.isNotEmpty;
 
@@ -67,6 +88,8 @@ class DailyBackup {
         ],
         location: (raw['location'] ?? '').toString(),
         folderName: (raw['folderName'] ?? '').toString(),
+        folderChosen: raw['folderChosen'] == true,
+        folderWritable: raw['folderWritable'] == true,
       );
     } catch (_) {
       return const BackupStatus();

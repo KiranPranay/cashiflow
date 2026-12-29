@@ -687,14 +687,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 const SizedBox(height: 12),
                 const Divider(height: 1),
                 const SizedBox(height: 8),
-                Text(
-                  current.hasDurableFolder
-                      ? 'Also copied to "${current.folderName}", which stays '
-                          'even if the app is uninstalled.'
-                      : 'Copies on the phone are removed if you uninstall the '
-                          'app. Pick a folder to keep one that survives.',
-                  style: const TextStyle(fontSize: 12),
-                ),
+                if (current.folderUnreachable)
+                  // Said plainly, and in the dialog rather than a log. The
+                  // folder is still on record, so the app cannot simply forget
+                  // it; what it must not do is go on claiming copies are
+                  // arriving there.
+                  Text(
+                    'Nothing is reaching "${current.folderName}" any more — '
+                    'this phone has withdrawn permission to write there. '
+                    'Copies on the phone are still being taken. Choose the '
+                    'folder again to start copies going out to it.',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: Theme.of(ctx).colorScheme.error,
+                    ),
+                  )
+                else
+                  Text(
+                    current.hasDurableFolder
+                        ? 'Also copied to "${current.folderName}", which stays '
+                            'even if the app is uninstalled.'
+                        : 'Copies on the phone are removed if you uninstall the '
+                            'app. Pick a folder to keep one that survives.',
+                    style: const TextStyle(fontSize: 12),
+                  ),
                 const SizedBox(height: 4),
                 Row(
                   children: [
@@ -712,11 +728,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         }
                       },
                       icon: const Icon(Icons.folder_open, size: 18),
-                      label: Text(current.hasDurableFolder
-                          ? 'Change folder'
-                          : 'Choose a folder'),
+                      label: Text(current.folderUnreachable
+                          ? 'Choose it again'
+                          : current.hasDurableFolder
+                              ? 'Change folder'
+                              : 'Choose a folder'),
                     ),
-                    if (current.hasDurableFolder)
+                    if (current.folderChosen)
                       TextButton(
                         onPressed: () async {
                           await DailyBackup.clearFolder();

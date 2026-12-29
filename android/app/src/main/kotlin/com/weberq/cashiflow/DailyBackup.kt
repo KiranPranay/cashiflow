@@ -150,6 +150,30 @@ object DailyBackup {
     }
 
     /**
+     * Whether the folder the user picked can still be written to.
+     *
+     * Null when they never picked one. Otherwise this is a real question, not
+     * a formality: the grant that comes with picking a folder is held by the
+     * system, not by this app, and it can go away on its own — an uninstall,
+     * storage being cleared, or the system dropping it. The stored URI outlives
+     * the grant, so "a folder is set" and "that folder can be written to" are
+     * two different facts and the app knew only the first. It then told the
+     * user their copies were going somewhere they were not.
+     *
+     * Asks without creating anything, for the same reason [status] does.
+     */
+    fun chosenFolderWritable(context: Context): Boolean? {
+        val uri = chosenFolder(context) ?: return null
+        return try {
+            DocumentFile.fromTreeUri(context, uri)?.canWrite() == true
+        } catch (_: Exception) {
+            // A revoked grant surfaces as a SecurityException from the
+            // provider, which is an answer: no.
+            false
+        }
+    }
+
+    /**
      * Finds or creates a dedicated "Cashi flow" subfolder if the user picked a parent folder (e.g. Download).
      */
     private fun getTargetFolder(tree: DocumentFile): DocumentFile {
@@ -348,6 +372,11 @@ object DailyBackup {
             "days" to days,
             "location" to backupRoot(context).absolutePath,
             "folderName" to (chosenFolderName(context) ?: ""),
+            // Absent when no folder is chosen; false when one is chosen but the
+            // app can no longer write there, which is the case Settings used to
+            // report as a working folder.
+            "folderWritable" to (chosenFolderWritable(context) ?: false),
+            "folderChosen" to (chosenFolder(context) != null),
         )
     }
 
