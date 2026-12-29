@@ -182,17 +182,26 @@ final chatServiceProvider = FutureProvider<ChatService>((ref) async {
 
 /// Rebuilds whenever the box changes, so a new turn appears without the screen
 /// having to be told about it.
+///
+/// Emits once up front as well. Watching a Hive box only reports changes, so
+/// without that first read the screen opened on an empty conversation and
+/// stayed that way until something was typed — the turns were in the box the
+/// whole time, and the box simply had nothing new to announce.
 final chatTurnsProvider =
     StreamProvider.family<List<ChatMessageModel>, String>((ref, threadId) {
   final box = ref.watch(chatBoxProvider);
-  Future<List<ChatMessageModel>> read() async {
+  List<ChatMessageModel> read() {
     final all = box.values.where((m) => m.threadId == threadId).toList();
     all.sort((a, b) => a.at.compareTo(b.at));
     return all;
   }
 
-  return box.watch().asyncMap((_) => read()).asBroadcastStream()
-    ..listen((_) {});
+  return () async* {
+    yield read();
+    await for (final _ in box.watch()) {
+      yield read();
+    }
+  }();
 });
 
 /// How a reply is coming along, for the screen to draw.
