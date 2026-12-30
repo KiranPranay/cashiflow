@@ -299,4 +299,76 @@ void main() {
       expect(notificationFingerprint('', a), notificationFingerprint('', b));
     });
   });
+
+  // A payment of 150 from my father arrived as an expense of 150 on the same
+  // account, because its text says both "received" and "sent" and a tie went
+  // to Expense. These hold the fix: where the money came to rest decides.
+  group('which way the money went', () {
+    String way(String text) => screenNotification('', text).type;
+
+    test('money sent to your own account came in', () {
+      expect(
+        way('Money received : PCHINNI has sent \u20b9150 to your bank account '
+            'Axis Bank-7700'),
+        'Income',
+      );
+    });
+
+    test('money taken from your own account went out', () {
+      expect(way('Rs.2000 debited from your a/c XX4821 for purchase at SWIGGY'),
+          'Expense');
+      expect(way('You have sent Rs.500 from your account to Ramesh'), 'Expense');
+    });
+
+    test('an account mentioned but not paid into is not an arrival', () {
+      // "to your account" here describes what the subscription is attached
+      // to, not where the money went.
+      expect(way('Rs 299 debited for Netflix subscription linked to your account'),
+          'Expense');
+    });
+
+    test('plain debits and credits are unchanged', () {
+      expect(
+        way('VM-AXISBK-S : INR 147.00 debited A/c no. XX7700 29-12-26, 19:45:16 '
+            'UPI/P2M/636333566150/Reddys chicken mark'),
+        'Expense',
+      );
+      expect(way('Rs 5000 credited to your a/c XX7700 by NEFT'), 'Income');
+      expect(way('Rs.1200 paid to Amazon from your HDFC card'), 'Expense');
+      expect(way('INR 350 spent on your ICICI card at BIGBASKET'), 'Expense');
+      expect(way('Refund of Rs.250 processed to your account'), 'Income');
+      expect(way('Payment of Rs.3000 received towards your card'), 'Income');
+    });
+
+    test('both sides named falls back to the keywords', () {
+      // Neither direction wins, so the old reading stands rather than a coin
+      // toss dressed up as a decision.
+      expect(way('Rs.100 transferred from your a/c XX1 to your a/c XX2'),
+          'Expense');
+    });
+  });
+
+  group('the sender named before the verb', () {
+    test('a payment in is titled with who sent it', () {
+      final r = screenNotification('',
+          'Money received : PCHINNI has sent \u20b9150 to your bank account '
+          'Axis Bank-7700');
+      expect(r.merchant, 'PCHINNI');
+      expect(r.amount, 150.0);
+    });
+
+    test('a payee named after the verb still wins', () {
+      // The sender reading must not reach past a real payee.
+      expect(
+        screenNotification('', 'Rs.2000 debited from your a/c XX4821 for '
+                'purchase at SWIGGY')
+            .merchant,
+        contains('SWIGGY'),
+      );
+    });
+
+    test('"you have sent" is not read as a person', () {
+      expect(kSenderRe.hasMatch('You have sent Rs.500 to Ramesh'), isFalse);
+    });
+  });
 }

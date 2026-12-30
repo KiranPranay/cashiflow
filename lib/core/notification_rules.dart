@@ -295,6 +295,23 @@ final RegExp kCounterpartyRe = RegExp(
   caseSensitive: false,
 );
 
+/// Who sent the money, when the message names them before the verb instead of
+/// after it: "PCHINNI has sent ₹150 to your bank account Axis Bank-7700".
+///
+/// [kCounterpartyRe] reads the name that follows "to", "from" or "at", and in
+/// a sentence shaped like this one there is nothing after "to" but my own
+/// account, so the payment arrived titled "Unknown Transfer" with the sender's
+/// name sitting in the text unread.
+///
+/// "has" is required rather than optional. Without it "You have sent Rs.500
+/// from your account to Ramesh" yields a sender of "You have", and nobody
+/// writes "You has sent".
+final RegExp kSenderRe = RegExp(
+  r'\b([A-Za-z][A-Za-z0-9&.]{1,30}(?:\s+[A-Za-z0-9&.]{1,20}){0,3})'
+  r'\s+has\s+(?:sent|paid|transferred|credited)\b',
+  caseSensitive: false,
+);
+
 /// Money-direction keywords.
 const List<String> kIncomeWords = [
   'credited', 'received', 'added to', 'refund', 'refunded', 'reversed',
@@ -303,6 +320,39 @@ const List<String> kIncomeWords = [
 const List<String> kExpenseWords = [
   'debited', 'paid', 'sent', 'spent', 'transferred', 'withdrawn', 'purchase'
 ];
+
+/// Whose account the money ended up in, which settles the direction when the
+/// words above do not.
+///
+/// A real message: "Money received : PCHINNI has sent ₹150 to your bank
+/// account Axis Bank-7700". That is "received" and "sent" in one breath, so
+/// both lists fire, and a tie used to fall to Expense — ₹150 arriving from my
+/// father was recorded as ₹150 going out of the same account, a ₹300 error on
+/// one small payment.
+///
+/// What settles it is not the verb but the possessive. Money sent *to your*
+/// account came in, whoever sent it and whatever verb carried it; money taken
+/// *from your* account went out.
+///
+/// A moving verb is required in front of the phrase, within the same sentence,
+/// because "to your account" on its own attaches to things that are not
+/// destinations — "Rs 299 debited for a subscription linked to your account"
+/// is money leaving, and reading its tail as an arrival would be worse than
+/// the tie it replaced.
+final RegExp kIntoYourAccountRe = RegExp(
+  r'\b(?:sent|credited|transferred|added|deposited|remitted|received)\b'
+  r'[^.]{0,60}?\b(?:to|in|into)\s+your\s+(?:bank\s+)?'
+  r'(?:a/?c|acc(?:oun)?t|wallet|card)\b',
+  caseSensitive: false,
+);
+
+/// The other direction: money leaving an account named as the reader's own.
+final RegExp kOutOfYourAccountRe = RegExp(
+  r'\b(?:debited|deducted|withdrawn|sent|paid|transferred|spent)\b'
+  r'[^.]{0,60}?\bfrom\s+your\s+(?:bank\s+)?'
+  r'(?:a/?c|acc(?:oun)?t|wallet|card)\b',
+  caseSensitive: false,
+);
 
 /// Result of the deterministic pass.
 class LocalScreenResult {
@@ -372,17 +422,41 @@ LocalScreenResult screenNotification(String rawTitle, String rawText) {
   final lower = text.toLowerCase();
   final isIncome = kIncomeWords.any(lower.contains);
   final isExpense = kExpenseWords.any(lower.contains);
-  final type = (isIncome && !isExpense) ? 'Income' : 'Expense';
+  // Where the money came to rest beats which verb moved it. Only one side can
+  // win; a message naming both reverts to the keywords. See
+  // [kIntoYourAccountRe].
+  final intoYours = kIntoYourAccountRe.hasMatch(text);
+  final outOfYours = kOutOfYourAccountRe.hasMatch(text);
+  final String type;
+  if (intoYours && !outOfYours) {
+    type = 'Income';
+  } else if (outOfYours && !intoYours) {
+    type = 'Expense';
+  } else {
+    type = (isIncome && !isExpense) ? 'Income' : 'Expense';
+  }
 
   return LocalScreenResult(
     verdict: verdict,
     rejectReason: rejectReason,
     amount: amount,
     type: type,
-    merchant: kCounterpartyRe.firstMatch(text)?.group(1)?.trim() ?? '',
+    merchant: _counterpartyIn(text),
     reference: kReferenceRe.firstMatch(text)?.group(1),
     accountTail: kAccountTailRe.firstMatch(text)?.group(1),
   );
+}
+
+/// Who the payment was with, by whichever of the two readings finds a name.
+///
+/// The "to X" reading is tried first because it is the common shape; the
+/// sender reading only answers when that one came back empty, so an ordinary
+/// payment cannot have its payee replaced by something found earlier in the
+/// sentence.
+String _counterpartyIn(String text) {
+  final after = kCounterpartyRe.firstMatch(text)?.group(1)?.trim() ?? '';
+  if (after.isNotEmpty) return after;
+  return kSenderRe.firstMatch(text)?.group(1)?.trim() ?? '';
 }
 
 /// Banks routinely state the resulting balance in the same message
