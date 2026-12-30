@@ -81,7 +81,8 @@ class ChatController extends StateNotifier<ChatProgress> {
       // Stored as the reader sees it. Keeping the raw text would put the
       // model's own working back into the next prompt, where it reads as
       // something the assistant said out loud.
-      final written = visibleAnswer(buffer.toString());
+      final raw = buffer.toString();
+      final written = visibleAnswer(raw);
       if (written.isNotEmpty) {
         await service.record(
           threadId: threadId,
@@ -89,6 +90,20 @@ class ChatController extends StateNotifier<ChatProgress> {
           text: written,
           groundedOn: sources,
           incomplete: incomplete,
+        );
+      } else if (raw.trim().isNotEmpty) {
+        // It talked for its whole allowance without finishing a thought. Asked
+        // what was owed on the cards it used all 320 tokens inside one
+        // reasoning block and never reached an answer, and because there was
+        // nothing fit to show, the screen showed nothing at all: the question
+        // sitting there and silence under it. Say what happened instead.
+        await service.record(
+          threadId: threadId,
+          role: kChatRoleAssistant,
+          text: 'It thought about this for as long as it is allowed and never '
+              'reached an answer. Ask again, or ask for one thing at a time.',
+          groundedOn: sources,
+          incomplete: true,
         );
       }
       if (mounted) state = ChatProgress(error: error);
