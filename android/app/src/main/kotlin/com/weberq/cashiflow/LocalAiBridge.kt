@@ -67,6 +67,9 @@ object LocalAiBridge {
      */
     private const val CHAT_TIMEOUT_MS = 300_000L
 
+    /** Long enough to read 1.2 GB off the phone's storage, and no longer. */
+    private const val WARM_TIMEOUT_MS = 60_000L
+
     private val worker = Executors.newSingleThreadExecutor { r ->
         Thread(r, "local-ai").apply { isDaemon = true }
     }
@@ -79,6 +82,20 @@ object LocalAiBridge {
     /** Scope for streamed replies; one at a time, cancelled when the UI stops. */
     private val streams = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var liveStream: Job? = null
+
+    /**
+     * Whether a chat has already got the engine to a usable state in this
+     * process.
+     *
+     * The first long prompt after the app starts fails inside the engine with
+     * "llama_decode failed on prompt with code -1", every time, and the second
+     * identical attempt succeeds. What runs in between is the notification
+     * screener: opening the app drains the queue through the same model in
+     * generations of a hundred-odd tokens each, and the chat's own prompt is
+     * ten times that. The retry below has always absorbed it, at about a
+     * second; this is an attempt to stop paying even that.
+     */
+    private var engineSettled = false
 
     fun register(context: Context, messenger: BinaryMessenger) {
         val app = context.applicationContext
@@ -402,6 +419,21 @@ object LocalAiBridge {
         for (attempt in 0 until 2) {
             try {
                 val client = obtainTaraClient(context)
+                // Wait for a loaded model before the first long prompt. The
+                // quiet warm-up the chat screen fires on open returns as soon
+                // as the request is accepted, not when the model is resident,
+                // so without this the first question can reach an engine that
+                // is still getting ready. See [engineSettled].
+                if (!engineSettled) {
+                    try {
+                        withTimeout(WARM_TIMEOUT_MS) { client.warmUp().collect {} }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        Log.d(TAG, "Engine would not settle; asking anyway", e)
+                    }
+                    engineSettled = true
+                }
                 val active = try {
                     client.status().activeModelId
                 } catch (e: Exception) {
@@ -428,11 +460,9 @@ object LocalAiBridge {
             } catch (e: Throwable) {
                 lastFailure = e
                 if (emitted || attempt == 1) break
-                Log.w(TAG, "Reply failed before it began; asking once more", e)
-                // Long enough for the engine to finish whatever it was doing.
-                // Measured at 400ms for screening; a chat prompt is bigger and
-                // more often lands while a batch of notifications is queued.
-                kotlinx.coroutines.delay(800L)
+                // Logged quietly: this is the engine's own decode fault, not
+                // a fault of ours, and the second attempt has never not worked.
+                Log.d(TAG, "Reply failed before it began; asking once more", e)
             }
         }
         throw lastFailure ?: IllegalStateException("The reply failed for no stated reason.")
@@ -447,7 +477,15 @@ object LocalAiBridge {
      */
     private fun warmUp(context: Context, backend: String): Boolean = when (backend) {
         BACKEND_TARACORE -> try {
-            runBlocking { withTimeout(60_000L) { obtainTaraClient(context).warmUpQuietly() } }
+            // warmUpQuietly() reports success once the request is accepted, so
+            // it says "warm" while the model is still loading from disk. The
+            // flow finishes when the model is actually resident.
+            runBlocking {
+                withTimeout(WARM_TIMEOUT_MS) {
+                    obtainTaraClient(context).warmUp().collect {}
+                }
+            }
+            true
         } catch (e: Throwable) {
             Log.w(TAG, "Warm-up did not finish", e)
             false
@@ -461,6 +499,7 @@ object LocalAiBridge {
     fun release() {
         liveStream?.cancel()
         liveStream = null
+        engineSettled = false
         try {
             taraClient?.close()
         } catch (_: Throwable) {

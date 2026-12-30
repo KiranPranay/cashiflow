@@ -20,9 +20,42 @@ void main() {
       final at = bridge.indexOf('private suspend fun streamFromTaraCore');
       expect(at, greaterThan(-1), reason: 'the streaming function is gone');
       final body =
-          bridge.substring(at, (at + 2200).clamp(at, bridge.length));
+          bridge.substring(at, (at + 3600).clamp(at, bridge.length));
       expect(body, contains('for (attempt in 0 until 2)'));
-      expect(body, contains('delay('));
+    });
+
+    test('the retry does not sit and wait first', () {
+      // It waited 800ms before asking again, on the theory that the engine was
+      // busy. The phone says otherwise: the decode fails in the same
+      // millisecond the engine reports what it had cached, and the second
+      // attempt goes out 18ms later and works. The wait bought nothing and was
+      // the whole of what the fault cost.
+      final at = bridge.indexOf('private suspend fun streamFromTaraCore');
+      final body =
+          bridge.substring(at, (at + 3600).clamp(at, bridge.length));
+      expect(body, isNot(contains('delay(')));
+    });
+
+    test('a loaded model is waited for before the first long prompt', () {
+      // warmUpQuietly() reports success when the request is accepted, not when
+      // the model is resident, so the screen's warm-up could return while the
+      // model was still coming off disk.
+      final at = bridge.indexOf('private suspend fun streamFromTaraCore');
+      final body =
+          bridge.substring(at, (at + 3600).clamp(at, bridge.length));
+      expect(body, contains('engineSettled'));
+      expect(body, contains('warmUp().collect'));
+    });
+
+    test('the warm-up waits for the model, not for the request', () {
+      final at = bridge.indexOf('private fun warmUp(');
+      expect(at, greaterThan(-1), reason: 'the warm-up is gone');
+      final body =
+          bridge.substring(at, (at + 900).clamp(at, bridge.length));
+      expect(body, contains('warmUp().collect'));
+      // The name still appears just above, in the note saying why it is not
+      // called any more; it is the call that must be gone.
+      expect(body, isNot(contains('.warmUpQuietly()')));
     });
 
     test('it does not retry once something has been said', () {
@@ -30,7 +63,7 @@ void main() {
       // cannot tell which half is which, and both go into the next prompt.
       final at = bridge.indexOf('private suspend fun streamFromTaraCore');
       final body =
-          bridge.substring(at, (at + 2200).clamp(at, bridge.length));
+          bridge.substring(at, (at + 3600).clamp(at, bridge.length));
       expect(body, contains('emitted = true'));
       expect(body, contains('if (emitted || attempt == 1) break'));
     });
@@ -38,7 +71,7 @@ void main() {
     test('a deliberate stop is not treated as a failure to retry', () {
       final at = bridge.indexOf('private suspend fun streamFromTaraCore');
       final body =
-          bridge.substring(at, (at + 2200).clamp(at, bridge.length));
+          bridge.substring(at, (at + 3600).clamp(at, bridge.length));
       // Rethrown, not caught as an error: the user pressed stop.
       expect(body, contains('catch (e: CancellationException)'));
       expect(body, contains('throw e'));
